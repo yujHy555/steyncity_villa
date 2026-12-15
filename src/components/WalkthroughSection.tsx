@@ -1,13 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Camera, Eye, Gamepad2, Compass, Pause, Play, RotateCcw, RotateCw, ShieldCheck, Sparkles, Video, Volume2, VolumeX, Maximize2, MapPin } from 'lucide-react';
+import { Camera, Eye, Gamepad2, Volume2, VolumeX, MapPin } from 'lucide-react';
 import {
   buildCourtyardVillaScene,
   type OuterEnvironmentPreset,
   type SceneLoadProgress,
   type ZoneMaterialsState,
 } from '../three/CourtyardVillaScene';
-import { generateShowcaseVideo } from '../services/showcaseAiService';
 import { ambientAudio } from '../services/ambientAudioEngine';
 import { furnitureLayoutStore } from '../services/furnitureLayoutStore';
 import { SatelliteMinimap } from './SatelliteMinimap';
@@ -22,7 +21,6 @@ interface Props {
   onSendCameraShotToAiStudio?: (shot: Captured3DCameraShot, autoRender?: boolean) => void;
 }
 
-type WalkthroughMode = 'video' | 'panorama' | 'game';
 type FootstepSurface = 'tile' | 'grass' | 'wood' | 'garage' | 'asphalt';
 
 interface GameRoomPreset {
@@ -52,75 +50,13 @@ export const WalkthroughSection: React.FC<Props> = ({
   manifest,
   zoneMaterials,
   isActive = true,
-  geminiKey,
-  falKey,
   onSendCameraShotToAiStudio,
 }) => {
-  const [mode, setMode] = useState<WalkthroughMode>('video');
-  // Sunlight / Daylight is the crisp default across Walkthrough & Game Mode!
+  // Sunlight / Daylight is the crisp default across Interactive Game Mode!
   const [lighting, setLighting] = useState<'daylight' | 'overcast' | 'dusk'>('daylight');
   const [gameLoadProgress, setGameLoadProgress] = useState<SceneLoadProgress>({ loaded: 0, total: 1, percent: 8, label: 'Loading Game World...', done: false });
 
-  // === Mode 1: Cinematic AI Video + 3D Object Detection Overlay ===
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(2.2);
-  const [show3dDetections, setShow3dDetections] = useState(true);
-  const [aiVideoUrl, setAiVideoUrl] = useState<string | null>(manifest.walkthrough.videoUrl);
-  const [aiVideoStatus, setAiVideoStatus] = useState<string | null>(null);
-  const [generatingVideo, setGeneratingVideo] = useState(false);
-  const videoElRef = useRef<HTMLVideoElement | null>(null);
-
-  const duration = manifest.walkthrough.durationSec;
-
-  useEffect(() => {
-    if (!isPlaying || aiVideoUrl) return;
-    const id = window.setInterval(() => {
-      setCurrentTime((t) => (t + 0.1 >= duration ? 0 : Number((t + 0.1).toFixed(1))));
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [isPlaying, aiVideoUrl, duration]);
-
-  const activeTrack =
-    manifest.walkthrough.detectionTracks.reduce((best, item) =>
-      Math.abs(item.timeSec - currentTime) < Math.abs(best.timeSec - currentTime) ? item : best,
-    manifest.walkthrough.detectionTracks[0]);
-
-  const handleGenerateWalkthroughVideo = async () => {
-    setGeneratingVideo(true);
-    setAiVideoStatus('Extracting 3D keyframe trajectory & generating AI architectural drone flythrough...');
-    try {
-      const poster = lighting === 'dusk' ? manifest.walkthrough.posterDuskUrl : manifest.walkthrough.posterDayUrl;
-      const res = await generateShowcaseVideo({
-        prompt: `${manifest.property.title}, ${lighting} lighting, travertine pool terrace, dual cantilevered timber suites`,
-        lighting,
-        startImageUrl: poster,
-        provider: falKey ? 'fal' : 'demo',
-        geminiKey,
-        falKey,
-      });
-      if (res.videoUrl) {
-        setAiVideoUrl(res.videoUrl);
-        setAiVideoStatus('Live Fal.ai 3D-tracked architectural video ready.');
-        setIsPlaying(true);
-      } else {
-        setAiVideoStatus(res.note ?? '3D-tracked cinematic sweep playback started.');
-        setIsPlaying(true);
-      }
-    } catch (e) {
-      setAiVideoStatus(e instanceof Error ? e.message : 'Video generation notice');
-    } finally {
-      setGeneratingVideo(false);
-    }
-  };
-
-  // === Mode 2: 360° Click-to-Zone Panorama Tour ===
-  const [panoZoneId, setPanoZoneId] = useState<string>(manifest.panoramas[0]?.id ?? 'pano-poolside');
-  const [yawDeg, setYawDeg] = useState(0);
-  const [pitchDeg, setPitchDeg] = useState(0);
-  const panoDragRef = useRef<{ x: number; y: number } | null>(null);
-  const activePano = manifest.panoramas.find((p) => p.id === panoZoneId) ?? manifest.panoramas[0];
-
-  // === Mode 3: 1st / 3rd Person Interactive Browser Game Explorer (Gamepad + LMB Look + Auto-Stairs + Room Jumps + Surface Footsteps + Minimap + FPS) ===
+  // === 1st / 3rd Person Interactive Browser Game Explorer (Gamepad + LMB Look + Auto-Stairs + Room Jumps + Surface Footsteps + Minimap + FPS) ===
   const gameMountRef = useRef<HTMLDivElement | null>(null);
   const [perspective, setPerspective] = useState<'first' | 'third'>('first');
   const [playerCoords, setPlayerCoords] = useState({
@@ -222,7 +158,7 @@ export const WalkthroughSection: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (mode !== 'game' || manifest.walkthrough.gameUrl) return;
+    if (manifest.walkthrough.gameUrl) return;
     const container = gameMountRef.current;
     if (!container) return;
 
@@ -727,7 +663,7 @@ export const WalkthroughSection: React.FC<Props> = ({
       rig.dispose();
       renderer.dispose();
     };
-  }, [mode, manifest.walkthrough.gameUrl]);
+  }, [manifest.walkthrough.gameUrl]);
 
   // Live-update Lighting, Outer Environment, Materials, Fog & Adjacent Plots WITHOUT ever resetting player position!
   useEffect(() => {
@@ -754,48 +690,20 @@ export const WalkthroughSection: React.FC<Props> = ({
     rigGameRef.current?.setAdjacentPlotSettings({ visible: gameShowPlots });
   }, [gameShowPlots]);
 
-  const progressPct = Math.min(100, Math.round((currentTime / duration) * 100));
-
   return (
     <section className="relative flex h-full w-full flex-shrink-0 flex-col justify-between overflow-hidden bg-[#141310] text-white select-none">
-      {/* Top Bar matching mockup _1674f252.jpg */}
+      {/* Top Bar — Interactive 1st / 3rd-Person Game Walkthrough */}
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#141310]/85 px-6 py-3.5 backdrop-blur-md">
         <div>
-          <p className="text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">05 / CINEMATIC WALKTHROUGH & TOUR</p>
+          <p className="text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">05 / INTERACTIVE 3D WALKTHROUGH GAME</p>
           <p className="text-[11px] text-white/65">
-            {manifest.property.title} • {manifest.brand.estateName} &nbsp;|&nbsp; 3D Detection & Interactive Spatial Modes
+            {manifest.property.title} • {manifest.brand.estateName} &nbsp;|&nbsp; 1st &amp; 3rd-Person Real-Time Spatial Explorer
           </p>
         </div>
 
-        {/* 3 Walkthrough Mode Pills */}
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-white/15 bg-black/40 p-1">
-          <button
-            onClick={() => setMode('video')}
-            className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-[11px] font-medium tracking-wider transition ${
-              mode === 'video' ? 'bg-[#8C7758] text-white' : 'text-white/75 hover:text-white'
-            }`}
-          >
-            <Video className="h-3.5 w-3.5" />
-            <span>AI VIDEO & 3D DETECTION</span>
-          </button>
-          <button
-            onClick={() => setMode('panorama')}
-            className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-[11px] font-medium tracking-wider transition ${
-              mode === 'panorama' ? 'bg-[#8C7758] text-white' : 'text-white/75 hover:text-white'
-            }`}
-          >
-            <Compass className="h-3.5 w-3.5" />
-            <span>PANORAMIC 360° TOUR</span>
-          </button>
-          <button
-            onClick={() => setMode('game')}
-            className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-[11px] font-medium tracking-wider transition ${
-              mode === 'game' ? 'bg-[#8C7758] text-white' : 'text-white/75 hover:text-white'
-            }`}
-          >
-            <Gamepad2 className="h-3.5 w-3.5" />
-            <span>1ST / 3RD PERSON GAME</span>
-          </button>
+        <div className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#8C7758]/90 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-white">
+          <Gamepad2 className="h-3.5 w-3.5" />
+          <span>1ST / 3RD PERSON GAME</span>
         </div>
 
         <div className="flex items-center gap-1 rounded border border-white/20 bg-white/10 p-0.5">
@@ -816,232 +724,8 @@ export const WalkthroughSection: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Mode 1: Cinema Video Player + Live 3D Object Detection Bounding Boxes */}
-      {mode === 'video' && (
-        <div className="relative min-h-0 flex-1 overflow-hidden">
-          {aiVideoUrl ? (
-            <video
-              ref={videoElRef}
-              src={aiVideoUrl}
-              className="h-full w-full object-cover"
-              controls
-              autoPlay
-              loop
-            />
-          ) : (
-            <div className="relative h-full w-full overflow-hidden">
-              <img
-                src={lighting === 'dusk' ? manifest.walkthrough.posterDuskUrl : manifest.walkthrough.posterDayUrl}
-                alt="Walkthrough Frame"
-                className="h-full w-full object-cover transition-transform duration-300"
-                style={{
-                  transform: `scale(${1 + Math.sin(currentTime * 0.35) * 0.06 + 0.04}) translate(${
-                    (currentTime / duration - 0.5) * -2.8
-                  }%, ${(currentTime / duration - 0.5) * 1.4}%)`,
-                }}
-              />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/35" />
-            </div>
-          )}
-
-          {/* 3D Detection Overlay Boxes anchored to video timestamp */}
-          {show3dDetections && activeTrack && (
-            <div className="pointer-events-none absolute inset-0">
-              {activeTrack.objects.map((obj) => (
-                <div
-                  key={obj.id}
-                  className="absolute rounded border border-[#E5C585]/85 bg-[#8C7758]/10 transition-all duration-300"
-                  style={{
-                    left: `${obj.bboxNorm[0] * 100}%`,
-                    top: `${obj.bboxNorm[1] * 100}%`,
-                    width: `${obj.bboxNorm[2] * 100}%`,
-                    height: `${obj.bboxNorm[3] * 100}%`,
-                  }}
-                >
-                  <div className="inline-flex items-center gap-1.5 bg-[#1C1B18]/90 px-2 py-0.5 text-[10px] font-medium tracking-wider text-[#E5C585]">
-                    <ShieldCheck className="h-3 w-3" />
-                    <span>{obj.label}</span>
-                    <span className="font-mono-tech text-white/70">{Math.round(obj.confidence * 100)}%</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Top-right Video AI & 3D Detection Controls */}
-          <div className="absolute top-4 right-5 z-10 flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setShow3dDetections((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-[11px] font-medium tracking-wider backdrop-blur-md transition ${
-                show3dDetections
-                  ? 'border-[#E5C585] bg-[#1C1B18]/80 text-[#E5C585]'
-                  : 'border-white/25 bg-black/50 text-white/75'
-              }`}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>3D DETECTION TRACKING: {show3dDetections ? 'ON' : 'OFF'}</span>
-            </button>
-            <button
-              onClick={handleGenerateWalkthroughVideo}
-              disabled={generatingVideo}
-              className="inline-flex items-center gap-1.5 rounded border border-[#D4B98E] bg-[#8C7758] px-3.5 py-1.5 text-[11px] font-semibold tracking-wider text-white shadow-md transition hover:bg-[#6E5C42] disabled:opacity-60"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{generatingVideo ? 'GENERATING AI VIDEO...' : 'GENERATE AI VIDEO'}</span>
-            </button>
-          </div>
-
-          {aiVideoStatus && (
-            <div className="absolute top-16 right-5 z-10 max-w-sm rounded border border-white/20 bg-black/75 px-3 py-2 text-[11px] text-[#E5DEC9] backdrop-blur-md">
-              {aiVideoStatus}
-            </div>
-          )}
-
-          {/* Bottom Fullscreen Cinema Scrubber matching mockup _1674f252.jpg */}
-          <div className="absolute inset-x-0 bottom-0 z-10 px-6 pb-5 pt-10">
-            <div
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                setCurrentTime(Number((ratio * duration).toFixed(1)));
-              }}
-              className="group relative h-1.5 w-full cursor-pointer rounded-full bg-white/25"
-            >
-              <div className="h-full rounded-full bg-[#C7AD84]" style={{ width: `${progressPct}%` }} />
-              <div
-                className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#C7AD84] bg-white shadow"
-                style={{ left: `${progressPct}%` }}
-              />
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-4 text-xs">
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => setIsPlaying((p) => !p)}
-                  className="rounded-full bg-white/15 p-2 hover:bg-[#8C7758]"
-                  aria-label="Play/Pause"
-                >
-                  {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                </button>
-                <button
-                  onClick={() => setCurrentTime((t) => Math.max(0, t - 2))}
-                  className="rounded p-1.5 text-white/80 hover:bg-white/10"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                </button>
-                <button
-                  onClick={() => setCurrentTime((t) => Math.min(duration, t + 2))}
-                  className="rounded p-1.5 text-white/80 hover:bg-white/10"
-                >
-                  <RotateCw className="h-4 w-4" />
-                </button>
-                <span className="font-mono-tech text-white/85">
-                  0:{Math.floor(currentTime).toString().padStart(2, '0')} / {manifest.walkthrough.durationLabel}
-                </span>
-                {activeTrack && (
-                  <span className="hidden font-mono-tech text-[11px] text-[#C7AD84] md:inline">
-                    CAM [{activeTrack.cameraPos.join(', ')}] • {activeTrack.objects.length} 3D ANCHORS LOCKED
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-3 text-white/85">
-                <Volume2 className="h-4 w-4" />
-                <span className="rounded bg-[#C7AD84] px-1.5 py-0.5 text-[10px] font-bold text-[#141310]">HD</span>
-                <span className="rounded border border-white/40 px-1.5 py-0.5 text-[10px]">3D DETECT</span>
-                <Maximize2 className="h-4 w-4" />
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mode 2: 360° Click-to-Zone Panorama Tour */}
-      {mode === 'panorama' && activePano && (
-        <div
-          onMouseDown={(e) => {
-            panoDragRef.current = { x: e.clientX, y: e.clientY };
-          }}
-          onMouseUp={() => {
-            panoDragRef.current = null;
-          }}
-          onMouseMove={(e) => {
-            if (!panoDragRef.current) return;
-            const dx = e.clientX - panoDragRef.current.x;
-            const dy = e.clientY - panoDragRef.current.y;
-            panoDragRef.current = { x: e.clientX, y: e.clientY };
-            setYawDeg((y) => Math.max(-45, Math.min(45, y + dx * 0.12)));
-            setPitchDeg((p) => Math.max(-18, Math.min(18, p + dy * 0.08)));
-          }}
-          className="relative min-h-0 flex-1 cursor-grab overflow-hidden active:cursor-grabbing"
-        >
-          <img
-            src={lighting === 'dusk' ? activePano.duskImageUrl : activePano.imageUrl}
-            alt={activePano.name}
-            className="h-full w-full object-cover transition-transform duration-150"
-            style={{
-              transform: `scale(1.18) translate(${yawDeg * 0.35}%, ${pitchDeg * 0.3}%)`,
-            }}
-          />
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35" />
-
-          {/* Clickable 3D Hotspot Portals */}
-          {activePano.hotspots.map((hs) => {
-            const targetZone = manifest.panoramas.find((p) => p.id === hs.targetZoneId);
-            return (
-              <button
-                key={hs.targetZoneId}
-                onClick={() => {
-                  setPanoZoneId(hs.targetZoneId);
-                  setYawDeg(0);
-                  setPitchDeg(0);
-                }}
-                style={{
-                  left: `${50 + hs.yawDeg + yawDeg * 0.5}%`,
-                  top: `${54 - hs.pitchDeg + pitchDeg * 0.4}%`,
-                }}
-                className="group absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-2 rounded-full border border-[#D4B98E] bg-black/75 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md transition hover:scale-105 hover:bg-[#8C7758]"
-              >
-                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#D4B98E] group-hover:bg-white" />
-                <span>{hs.label}</span>
-                {targetZone && <span className="text-[10px] text-white/60">→</span>}
-              </button>
-            );
-          })}
-
-          {/* Zone Selector Pills Bottom */}
-          <div className="absolute inset-x-0 bottom-5 z-10 flex flex-wrap items-center justify-between gap-4 px-6">
-            <div className="max-w-md rounded-lg border border-white/15 bg-black/65 p-3.5 backdrop-blur-md">
-              <div className="text-[10px] font-semibold tracking-[0.18em] text-[#D4B98E]">{activePano.subtitle}</div>
-              <div className="font-serif-display text-xl">{activePano.name}</div>
-              <p className="mt-1 text-xs text-white/75">{activePano.description}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {manifest.panoramas.map((p) => (
-                <button
-                  key={p.id}
-                  onClick={() => {
-                    setPanoZoneId(p.id);
-                    setYawDeg(0);
-                    setPitchDeg(0);
-                  }}
-                  className={`rounded border px-3 py-2 text-xs font-medium transition ${
-                    p.id === activePano.id
-                      ? 'border-[#D4B98E] bg-[#8C7758] text-white'
-                      : 'border-white/25 bg-black/55 text-white/80 hover:border-white/50'
-                  }`}
-                >
-                  {p.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mode 3: External Vercel Game URL OR Built-in Interactive 1st/3rd Person 3D Explorer */}
-      {mode === 'game' && (
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+      {/* Interactive 1st / 3rd-Person 3D Game Explorer */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
           {manifest.walkthrough.gameUrl ? (
             <iframe
               src={manifest.walkthrough.gameUrl}
@@ -1355,8 +1039,7 @@ export const WalkthroughSection: React.FC<Props> = ({
               </div>
             </>
           )}
-        </div>
-      )}
+      </div>
     </section>
   );
 };
