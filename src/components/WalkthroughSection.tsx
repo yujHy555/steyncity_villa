@@ -292,33 +292,8 @@ export const WalkthroughSection: React.FC<Props> = ({
     const clickRaycaster = new THREE.Raycaster();
     const clickNdc = new THREE.Vector2();
 
-    // Zero-Dependency Procedural Web Audio Surface-Aware Footstep Synthesizer (tile / grass / wood / garage / asphalt!)
-    let audioCtx: AudioContext | null = null;
-    let noiseBuf: AudioBuffer | null = null;
+    // Surface-Aware Footstep Synth routed through the single unlocked ambientAudio engine!
     let stepTimer = 0.16;
-    let stepFootIdx = 0;
-
-    const ensureAudio = (): AudioContext | null => {
-      if (!soundEnabledRef.current) return null;
-      if (!audioCtx && typeof window !== 'undefined') {
-        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (Ctx) {
-          try {
-            audioCtx = new Ctx();
-            const lenSamples = Math.floor(audioCtx.sampleRate * 0.22);
-            noiseBuf = audioCtx.createBuffer(1, lenSamples, audioCtx.sampleRate);
-            const data = noiseBuf.getChannelData(0);
-            for (let i = 0; i < lenSamples; i++) data[i] = Math.random() * 2 - 1;
-          } catch {
-            audioCtx = null;
-          }
-        }
-      }
-      if (audioCtx && audioCtx.state === 'suspended') {
-        audioCtx.resume().catch(() => {});
-      }
-      return audioCtx;
-    };
 
     const detectFootstepSurface = (wx: number, wz: number, floor: 1 | 2, onStairs: boolean): FootstepSurface => {
       if (onStairs || floor === 2) return 'wood';
@@ -336,65 +311,8 @@ export const WalkthroughSection: React.FC<Props> = ({
     };
 
     const playFootstep = (surface: FootstepSurface, isSprinting: boolean) => {
-      const ctx = ensureAudio();
-      if (!ctx || !noiseBuf) return;
-      const t = ctx.currentTime;
-      const pitchVar = (stepFootIdx % 2 === 0 ? 1.0 : 0.92) + (Math.random() - 0.5) * 0.08;
-      stepFootIdx++;
-      const vol = (isSprinting ? 1.22 : 0.92) * (perspectiveRef.current === 'third' ? 0.95 : 1.0);
-
-      const triggerNoise = (freq: number, q: number, dur: number, gainPeak: number, filterType: BiquadFilterType, delay = 0) => {
-        const src = ctx.createBufferSource();
-        src.buffer = noiseBuf;
-        const filt = ctx.createBiquadFilter();
-        filt.type = filterType;
-        filt.frequency.setValueAtTime(freq * pitchVar, t + delay);
-        filt.Q.setValueAtTime(q, t + delay);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t + delay);
-        g.gain.exponentialRampToValueAtTime(Math.max(0.001, gainPeak * vol), t + delay + 0.008);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
-        src.connect(filt).connect(g).connect(ctx.destination);
-        src.start(t + delay);
-        src.stop(t + delay + dur + 0.02);
-      };
-
-      const triggerThump = (startHz: number, endHz: number, dur: number, gainPeak: number, delay = 0) => {
-        const osc = ctx.createOscillator();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(startHz * pitchVar, t + delay);
-        osc.frequency.exponentialRampToValueAtTime(Math.max(35, endHz * pitchVar), t + delay + dur);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t + delay);
-        g.gain.exponentialRampToValueAtTime(Math.max(0.001, gainPeak * vol), t + delay + 0.005);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(t + delay);
-        osc.stop(t + delay + dur + 0.02);
-      };
-
-      if (surface === 'tile') {
-        // Crisp travertine stone click + tight ceramic tap
-        triggerNoise(2150, 2.4, 0.042, 0.16, 'bandpass');
-        triggerThump(260, 95, 0.048, 0.11);
-      } else if (surface === 'grass') {
-        // Soft natural manicured lawn & soil brush rustle
-        triggerNoise(640, 0.85, 0.115, 0.13, 'lowpass');
-        triggerNoise(1850, 1.1, 0.085, 0.045, 'bandpass', 0.012);
-      } else if (surface === 'wood') {
-        // Warm resonant hollow floating oak stair / timber suite footfall
-        triggerThump(175, 68, 0.095, 0.21);
-        triggerNoise(820, 1.8, 0.052, 0.095, 'bandpass');
-      } else if (surface === 'garage') {
-        // Hard sealed concrete garage heel tap + subtle indoor garage slapback echo!
-        triggerNoise(1380, 1.9, 0.05, 0.17, 'bandpass');
-        triggerThump(210, 82, 0.055, 0.12);
-        triggerNoise(1180, 1.6, 0.065, 0.058, 'bandpass', 0.062);
-      } else {
-        // Gritty asphalt street / broom-finish concrete sidewalk scuff
-        triggerNoise(1280, 1.25, 0.072, 0.15, 'bandpass');
-        triggerThump(150, 62, 0.052, 0.085);
-      }
+      if (!soundEnabledRef.current) return;
+      ambientAudio.playFootstep(surface, isSprinting, perspectiveRef.current === 'third');
     };
 
     const getGroundSurfaceY = (wx: number, wz: number): number => {
@@ -418,6 +336,7 @@ export const WalkthroughSection: React.FC<Props> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      ambientAudio.unlock();
       keys.add(k);
       if (k === 'v') setPerspective((p) => (p === 'first' ? 'third' : 'first'));
       if (k === 'e') toggleDoors();
@@ -426,6 +345,7 @@ export const WalkthroughSection: React.FC<Props> = ({
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
+      ambientAudio.unlock();
       lmbDragging = true;
       downX = e.clientX;
       downY = e.clientY;
@@ -800,9 +720,6 @@ export const WalkthroughSection: React.FC<Props> = ({
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-      }
       rigGameRef.current = null;
       gameSceneRef.current = null;
       gameCameraRef.current = null;
