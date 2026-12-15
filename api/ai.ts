@@ -24,6 +24,10 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
+function isValidFalKeyFormat(key: string): boolean {
+  return key.length >= 20 && (key.startsWith('fal_') || key.includes(':'));
+}
+
 export async function GET(): Promise<Response> {
   const env = getServerEnv();
   const geminiKey = cleanKey(env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.GOOGLE_API_KEY);
@@ -32,7 +36,7 @@ export async function GET(): Promise<Response> {
     ok: true,
     geminiConfigured: Boolean(geminiKey),
     falConfigured: Boolean(falKey),
-    falKeyFormatValid: Boolean(falKey && falKey.includes(':')),
+    falKeyFormatValid: isValidFalKeyFormat(falKey),
   });
 }
 
@@ -61,10 +65,10 @@ export async function POST(req: Request): Promise<Response> {
           reason: 'Server FAL_KEY is not configured in Vercel Environment Variables (or enter your Fal.ai key in the Key icon).',
         });
       }
-      if (!falKey.includes(':')) {
+      if (!isValidFalKeyFormat(falKey)) {
         return jsonResponse({
           fallback: true,
-          reason: 'Vercel FAL_KEY has an invalid format — Fal.ai keys must be a single-line key_id:key_secret copied from fal.ai/dashboard/keys.',
+          reason: 'Vercel FAL_KEY has an invalid format — create a key with "+ Add key" at fal.ai/dashboard/keys and paste the full single-line key.',
         });
       }
       if (!body.prompt || !body.referenceBase64) {
@@ -163,9 +167,9 @@ export async function POST(req: Request): Promise<Response> {
       // 2. Fal.ai FLUX.1 Kontext Pro (1:1 Geometry-Locked Photoreal Architectural Re-Photography) + Flux Dev fallback
       const wantsFal = provider === 'fal' || provider === 'auto';
       if (wantsFal && falKey && body.referenceBase64) {
-        if (!falKey.includes(':')) {
+        if (!isValidFalKeyFormat(falKey)) {
           reasons.push(
-            'Vercel FAL_KEY has an invalid format — paste a single-line key_id:key_secret from fal.ai/dashboard/keys into Vercel Settings → Environment Variables and redeploy',
+            'Vercel FAL_KEY has an invalid format — click "+ Add key" at fal.ai/dashboard/keys, copy the full single-line key from the popup, paste it into Vercel Settings → Environment Variables, and redeploy',
           );
         } else {
           const falHeaders = { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` };

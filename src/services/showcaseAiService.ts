@@ -228,8 +228,8 @@ export async function generateShowcaseRender(
   let falFailureNote: string | null = null;
   if ((req.provider === 'fal' || req.provider === 'auto') && req.falKey?.trim()) {
     const cleanFal = req.falKey.replace(/[\r\n\s]+/g, '').trim();
-    if (!cleanFal.includes(':')) {
-      falFailureNote = 'Invalid Fal.ai key format — paste a single-line key_id:key_secret from fal.ai/dashboard/keys.';
+    if (!(cleanFal.length >= 20 && (cleanFal.startsWith('fal_') || cleanFal.includes(':')))) {
+      falFailureNote = 'Invalid Fal.ai key format — click "+ Add key" at fal.ai/dashboard/keys and copy the full single-line key.';
     } else {
     const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1408);
     const falHeaders = {
