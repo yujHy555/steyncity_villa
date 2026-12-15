@@ -1516,6 +1516,7 @@ export function buildCourtyardVillaScene(
       ...(glassRoughnessTex ? { clearcoatRoughnessMap: glassRoughnessTex } : {}),
       envMapIntensity: 2.85,
       side: THREE.DoubleSide,
+      depthWrite: false,
     }),
   );
 
@@ -1820,8 +1821,8 @@ export function buildCourtyardVillaScene(
       ...(pleatedCurtainPbr ? { map: pleatedCurtainPbr.map, bumpMap: pleatedCurtainPbr.bumpMap, bumpScale: 0.048 } : {}),
       roughness: 0.92,
       metalness: 0.0,
-      transparent: true,
-      opacity: 0.86,
+      transparent: false,
+      depthWrite: true,
       side: THREE.DoubleSide,
     }),
   );
