@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  Check,
   Compass,
+  Copy,
   Download,
+  ExternalLink,
   Image as ImageIcon,
   Layers,
+  Link2,
   Loader2,
   MapPin,
   Orbit,
@@ -50,10 +54,17 @@ export const Tour360Section: React.FC<Props> = ({
   falKey,
   capturedShot,
 }) => {
+  const initialUrlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const initialRoomParam = initialUrlParams?.get('room') || 'pool-terrace';
+  const initialLightParam = initialUrlParams?.get('lighting');
+  const initialLighting: 'daylight' | 'overcast' | 'dusk' =
+    initialLightParam === 'overcast' || initialLightParam === 'dusk' ? initialLightParam : 'daylight';
+
   const [sourceTab, setSourceTab] = useState<'villa' | 'photo'>('villa');
   const [nodes, setNodes] = useState<TourRoomNode[]>([]);
-  const [activeNodeId, setActiveNodeId] = useState<string>('pool-terrace');
-  const [villaLighting, setVillaLighting] = useState<'daylight' | 'overcast' | 'dusk'>('daylight');
+  const [activeNodeId, setActiveNodeId] = useState<string>(initialRoomParam);
+  const [villaLighting, setVillaLighting] = useState<'daylight' | 'overcast' | 'dusk'>(initialLighting);
+  const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const [aiEngine, setAiEngine] = useState<ShowcaseAiProvider>('nano-banana');
   const [aiLighting, setAiLighting] = useState<string>(PANO_LIGHTING_OPTIONS[0]);
   const [stylePrompt, setStylePrompt] = useState<string>('');
@@ -265,6 +276,88 @@ export const Tour360Section: React.FC<Props> = ({
       setSourceTab('photo');
     };
     reader.readAsDataURL(file);
+  };
+
+  // Support opening a shared `?section=tour-360&pano=https://...&title=...` deep link directly in 360° viewer!
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const sharedPano = params.get('pano');
+    if (!sharedPano || !/^https?:\/\//i.test(sharedPano)) return;
+    const sharedTitle = params.get('title') || 'Shared 360° Panorama';
+    void generateHeuristic360DepthMap(sharedPano, 512, 256).then((depthUrl) => {
+      const sharedNode: TourRoomNode = {
+        id: 'shared-pano-link',
+        name: sharedTitle,
+        subtitle: 'Shared Interactive 360° AI Panorama Link',
+        floor: 1,
+        worldPos: [0, 1.7, 0],
+        mapXY: [0.5, 0.5],
+        basePanoUrl: sharedPano,
+        aiPanoUrl: sharedPano,
+        depthMapUrl: depthUrl,
+        hotspots: [],
+        isCustomPhoto: true,
+      };
+      setNodes((prev) => [sharedNode, ...prev.filter((n) => n.id !== sharedNode.id)]);
+      setActiveNodeId(sharedNode.id);
+      setCompareBlend(1);
+      setStatusNote(`Loaded shared 360° panorama "${sharedTitle}" — drag to look 360°!`);
+    });
+  }, []);
+
+  const buildShareableTourUrl = (): string => {
+    const base =
+      typeof window !== 'undefined' && /^https?:/i.test(window.location.origin)
+        ? window.location.origin
+        : 'https://steyncityvilla.vercel.app';
+    const url = new URL(base);
+    url.searchParams.set('section', 'tour-360');
+    if (activeNode) {
+      const activePanoUrl =
+        activeNode.aiPanoUrl && compareBlend >= 0.5 ? activeNode.aiPanoUrl : activeNode.basePanoUrl;
+      if (/^https?:\/\//i.test(activePanoUrl)) {
+        url.searchParams.set('pano', activePanoUrl);
+        url.searchParams.set('title', activeNode.name);
+      } else {
+        url.searchParams.set('room', activeNode.id);
+        url.searchParams.set('lighting', villaLighting);
+      }
+    }
+    return url.toString();
+  };
+
+  const shareableUrl = buildShareableTourUrl();
+
+  const handleCopyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareableUrl);
+      setCopiedShareLink(true);
+      setStatusNote(`Copied clickable 360° share link to clipboard: ${shareableUrl}`);
+      window.setTimeout(() => setCopiedShareLink(false), 2400);
+    } catch {
+      setStatusNote(`Share link ready: ${shareableUrl}`);
+    }
+  };
+
+  const handleOpenInteractiveHtmlPreview = async () => {
+    if (!activeNode) return;
+    const panoUrl = activeNode.aiPanoUrl && compareBlend >= 0.5 ? activeNode.aiPanoUrl : activeNode.basePanoUrl;
+    setStatusNote('Opening standalone interactive 360° HTML viewer in a new browser tab…');
+    try {
+      const html = await buildStandalonePanoramaHtml({
+        panoUrl,
+        depthMapUrl: activeNode.depthMapUrl,
+        title: `${manifest.property.title} — ${activeNode.name}`,
+        subtitle: `${activeNode.subtitle} • Interactive 360° WebGL Panorama`,
+      });
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setStatusNote('Opened interactive 360° HTML viewer in a new tab! Use Export HTML File to save & send offline.');
+    } catch (e) {
+      setStatusNote(e instanceof Error ? e.message : 'Failed to open HTML viewer preview.');
+    }
   };
 
   const handleDownloadPano = () => {
@@ -661,10 +754,50 @@ export const Tour360Section: React.FC<Props> = ({
               disabled={!activeNode}
               onClick={() => void handleExportHtmlViewer()}
               className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#8C7758] bg-white py-1.5 text-[10px] font-semibold tracking-wider text-[#1C1B18] transition hover:bg-[#8C7758] hover:text-white disabled:opacity-40"
-              title="Export a self-contained interactive HTML file anyone can open or share as a browser link to preview this 360° panorama"
+              title="Download a self-contained interactive HTML file anyone can open or share in a browser to preview this 360° panorama"
             >
               <Orbit className="h-3.5 w-3.5" /> EXPORT INTERACTIVE 360° HTML FILE
             </button>
+
+            {/* Clickable Shareable 360° Link + Open Live HTML Tab */}
+            {activeNode && (
+              <div className="space-y-1.5 rounded-lg border border-[#DED7C8] bg-white p-2">
+                <div className="flex items-center justify-between gap-1 text-[9.5px] font-semibold tracking-wider text-[#6F6A5F]">
+                  <span className="inline-flex items-center gap-1">
+                    <Link2 className="h-3 w-3 text-[#8C7758]" /> SHAREABLE 360° BROWSER LINK
+                  </span>
+                </div>
+                <a
+                  href={shareableUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block truncate rounded bg-[#F6F3EC] px-2 py-1 font-mono-tech text-[9.5px] text-[#705D43] underline decoration-[#C7AD84] hover:text-[#1C1B18]"
+                  title={shareableUrl}
+                >
+                  {shareableUrl}
+                </a>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="web-copy-360-link-btn"
+                    onClick={() => void handleCopyShareLink()}
+                    className="inline-flex items-center justify-center gap-1 rounded border border-[#DED7C8] bg-[#FAF8F3] py-1 text-[9.5px] font-semibold text-[#1C1B18] hover:border-[#8C7758]"
+                  >
+                    {copiedShareLink ? <Check className="h-3 w-3 text-emerald-700" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedShareLink ? 'LINK COPIED!' : 'COPY LINK'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="web-open-360-html-tab-btn"
+                    onClick={() => void handleOpenInteractiveHtmlPreview()}
+                    className="inline-flex items-center justify-center gap-1 rounded border border-[#8C7758] bg-[#8C7758] py-1 text-[9.5px] font-semibold text-white hover:bg-[#705D43]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>OPEN HTML TAB</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

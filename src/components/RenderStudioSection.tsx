@@ -160,7 +160,8 @@ export const RenderStudioSection: React.FC<Props> = ({
     setBeforeUrl(capturedShot.beautyDataUrl);
     setRenderedUrl(capturedShot.beautyDataUrl);
     setVideoUrl(null);
-    setVideoPlaying(false);
+    setVideoBlend(0);
+    setVideoPlaying(capturedShot.mode === 'video' && Boolean(capturedShot.videoPreviewFrames && capturedShot.videoPreviewFrames.length > 1));
     setSliderPct(50);
     // Clear stale custom prompt from previous viewpoints so backyard cues never bleed onto front street shots
     setCustomPrompt('');
@@ -178,15 +179,23 @@ export const RenderStudioSection: React.FC<Props> = ({
     );
   }, [capturedShot]);
 
-  // Smooth preview playback between Start & End 3D keyframes when in local Video Preview mode
+  // Smooth 60fps real-time playback of the captured 3D camera animation frames in Video Preview mode
   useEffect(() => {
     if (!videoPlaying || videoUrl) return;
-    const durSec = capturedShot?.videoDurationSec ?? 5;
-    const stepPerTick = 0.05 / Math.max(1, durSec);
-    const id = window.setInterval(() => {
-      setVideoBlend((prev) => (prev >= 1 ? 0 : Number(Math.min(1, prev + stepPerTick).toFixed(3))));
-    }, 50);
-    return () => window.clearInterval(id);
+    const durMs = Math.max(1000, (capturedShot?.videoDurationSec ?? 5) * 1000);
+    let rafId = 0;
+    let lastNow = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(100, now - lastNow);
+      lastNow = now;
+      setVideoBlend((prev) => {
+        const next = prev + dt / durMs;
+        return next >= 1 ? 0 : next;
+      });
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [videoPlaying, videoUrl, capturedShot?.videoDurationSec]);
 
   const handleRenderStill = async (shotOverride?: Captured3DCameraShot | null) => {
@@ -270,8 +279,13 @@ export const RenderStudioSection: React.FC<Props> = ({
       const prompt = [
         `${manifest.property.title}, ${selectedStyle}, ${selectedLighting}.`,
         `Materials: ${materialStyle}.`,
-        customPrompt.trim() ? `Client Prompt: ${customPrompt.trim()}.` : 'Smooth slow cinema drone push-in preserving exact 3D house geometry, cantilevered roofs, glazing mullions, and water ripples.',
-      ].join(' ');
+        activeShot?.videoMotionSummary ? `Camera Move: ${activeShot.videoMotionSummary}.` : '',
+        customPrompt.trim()
+          ? `Client Prompt: ${customPrompt.trim()}.`
+          : 'Smooth slow cinema gimbal move preserving exact 3D house geometry, cantilevered roofs, glazing mullions, and water ripples.',
+      ]
+        .filter(Boolean)
+        .join(' ');
       const res = await generateShowcaseVideo({
         prompt,
         lighting: selectedLighting.toLowerCase().includes('dusk') || selectedLighting.toLowerCase().includes('night') ? 'dusk' : 'daylight',
@@ -676,41 +690,62 @@ export const RenderStudioSection: React.FC<Props> = ({
             {videoUrl ? (
               <video src={videoUrl} controls autoPlay loop className="h-full w-full object-contain" />
             ) : (
-              <div className="relative h-full w-full overflow-hidden">
-                <img
-                  src={renderedUrl}
-                  alt="AI Video Start Frame"
-                  className="absolute inset-0 h-full w-full object-cover transition-transform duration-150"
-                  style={{
-                    transform: `scale(${1 + videoBlend * 0.08}) translateX(${(videoBlend - 0.5) * -2.5}%)`,
-                    opacity: capturedShot?.endBeautyDataUrl ? 1 - videoBlend : 1,
-                  }}
-                />
-                {capturedShot?.endBeautyDataUrl && (
-                  <img
-                    src={capturedShot.endBeautyDataUrl}
-                    alt="AI Video End Frame"
-                    className="absolute inset-0 h-full w-full object-cover transition-transform duration-150"
-                    style={{
-                      transform: `scale(${1.08 - videoBlend * 0.08})`,
-                      opacity: videoBlend,
-                    }}
-                  />
-                )}
-                <div className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs text-white backdrop-blur-md">
-                  <button
-                    type="button"
-                    onClick={() => setVideoPlaying((v) => !v)}
-                    className="inline-flex items-center gap-1.5 font-semibold text-[#F5EAD6]"
-                  >
-                    {videoPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                    <span>{videoPlaying ? 'PAUSE PREVIEW' : 'PLAY 3D VIDEO PREVIEW'}</span>
-                  </button>
-                  <span className="font-mono-tech text-[10px] text-white/70">
-                    {capturedShot?.endBeautyDataUrl ? 'START → END 3D KEYFRAMES' : '3D CAMERA PUSH-IN'} •{' '}
-                    {((capturedShot?.videoDurationSec ?? 5) * videoBlend).toFixed(1)}s / {(capturedShot?.videoDurationSec ?? 5).toFixed(1)}s
-                  </span>
-                </div>
+              <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#0e121a]">
+                {(() => {
+                  const seq = capturedShot?.videoPreviewFrames;
+                  const hasReal3DSeq = Boolean(seq && seq.length > 1);
+                  const activeFrameUrl = hasReal3DSeq
+                    ? seq![Math.min(seq!.length - 1, Math.max(0, Math.round(videoBlend * (seq!.length - 1))))]
+                    : renderedUrl;
+                  const durSec = capturedShot?.videoDurationSec ?? 5;
+                  return (
+                    <>
+                      <img
+                        src={activeFrameUrl}
+                        alt="Exact 3D Camera Animation Frame"
+                        className="h-full w-full object-contain"
+                      />
+                      <div className="pointer-events-none absolute top-4 left-4 z-20 rounded-full border border-white/25 bg-black/75 px-3 py-1 font-mono-tech text-[10px] font-semibold tracking-[0.14em] text-[#F5EAD6] backdrop-blur-xs">
+                        {hasReal3DSeq
+                          ? `EXACT 3D CAMERA PREVIEW • ${seq!.length} FRAMES • ${durSec}s`
+                          : 'START FRAME PREVIEW • SET START & END IN 3D CAMERA MODE FOR FULL MOVE'}
+                      </div>
+                      <div className="absolute bottom-5 left-1/2 z-20 flex w-[min(92%,560px)] -translate-x-1/2 items-center gap-3 rounded-2xl border border-white/25 bg-black/80 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md">
+                        <button
+                          type="button"
+                          onClick={() => setVideoPlaying((v) => !v)}
+                          className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-full bg-[#8C7758] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#a68d68]"
+                        >
+                          {videoPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                          <span>{videoPlaying ? 'Pause' : 'Play'}</span>
+                        </button>
+                        <div className="relative flex flex-1 items-center">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-[#C7AD84] to-[#38BDF8]"
+                              style={{ width: `${Math.round(videoBlend * 100)}%` }}
+                            />
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1000}
+                            value={Math.round(videoBlend * 1000)}
+                            onChange={(e) => {
+                              setVideoPlaying(false);
+                              setVideoBlend(Number(e.target.value) / 1000);
+                            }}
+                            aria-label="Scrub 3D video preview timeline"
+                            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                          />
+                        </div>
+                        <span className="flex-shrink-0 font-mono-tech text-[10.5px] text-white/85">
+                          {(durSec * videoBlend).toFixed(1)}s / {durSec.toFixed(1)}s
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
           </div>

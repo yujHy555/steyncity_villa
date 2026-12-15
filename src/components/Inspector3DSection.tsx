@@ -598,6 +598,91 @@ export const Inspector3DSection: React.FC<Props> = ({
     setVideoPreviewProgress(role === 'start' ? 0 : 1);
   };
 
+  const describeCameraMove = (startPose: VideoKeyframePose, endPose: VideoKeyframePose, durSec: number): string => {
+    const startDist = Math.hypot(
+      startPose.position[0] - startPose.target[0],
+      startPose.position[2] - startPose.target[2],
+    );
+    const endDist = Math.hypot(
+      endPose.position[0] - endPose.target[0],
+      endPose.position[2] - endPose.target[2],
+    );
+    const startAng = Math.atan2(startPose.position[0] - startPose.target[0], startPose.position[2] - startPose.target[2]);
+    const endAng = Math.atan2(endPose.position[0] - endPose.target[0], endPose.position[2] - endPose.target[2]);
+    let dAng = ((endAng - startAng) * 180) / Math.PI;
+    while (dAng > 180) dAng -= 360;
+    while (dAng < -180) dAng += 360;
+    const dy = endPose.position[1] - startPose.position[1];
+    const dDist = endDist - startDist;
+    const moves: string[] = [];
+    if (Math.abs(dDist) > 0.6) moves.push(dDist < 0 ? `push in ${Math.abs(dDist).toFixed(1)}m closer` : `pull back ${dDist.toFixed(1)}m wider`);
+    if (Math.abs(dAng) > 4) moves.push(`smoothly orbit ${dAng > 0 ? 'right' : 'left'} ${Math.abs(Math.round(dAng))}°`);
+    if (Math.abs(dy) > 0.4) moves.push(dy > 0 ? `crane up +${dy.toFixed(1)}m` : `descend ${Math.abs(dy).toFixed(1)}m`);
+    if (Math.abs(endPose.focalLengthMm - startPose.focalLengthMm) >= 4) {
+      moves.push(`zoom ${startPose.focalLengthMm}mm to ${endPose.focalLengthMm}mm`);
+    }
+    return moves.length > 0
+      ? `${durSec}s smooth cinema gimbal camera move: ${moves.join(', ')}, transitioning precisely from exact start frame to exact end frame`
+      : `${durSec}s steady smooth cinema gimbal glide from exact start frame to exact end frame`;
+  };
+
+  const capture3DVideoPreviewFrames = (
+    startPose: VideoKeyframePose,
+    endPose: VideoKeyframePose,
+    frameCount = 30,
+  ): string[] => {
+    const renderer = rendererRef.current;
+    const scene = sceneRef.current;
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!renderer || !scene || !cam || !ctrl) return [startPose.beautyDataUrl, endPose.beautyDataUrl];
+
+    const savedPos = cam.position.clone();
+    const savedTarget = ctrl.target.clone();
+    const savedFov = cam.fov;
+
+    const srcCanvas = renderer.domElement;
+    const srcW = srcCanvas.width;
+    const srcH = srcCanvas.height;
+    const targetRatio =
+      aspectRatio === '16:9' ? 16 / 9 : aspectRatio === '4:3' ? 4 / 3 : aspectRatio === '1:1' ? 1 : 9 / 16;
+    let cw = srcW;
+    let ch = srcH;
+    let sx = 0;
+    let sy = 0;
+    if (srcW / srcH > targetRatio) {
+      cw = Math.round(srcH * targetRatio);
+      sx = Math.round((srcW - cw) / 2);
+    } else {
+      ch = Math.round(srcW / targetRatio);
+      sy = Math.round((srcH - ch) / 2);
+    }
+
+    const outW = Math.min(960, cw);
+    const outH = Math.max(180, Math.round(outW / targetRatio));
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = outW;
+    cropCanvas.height = outH;
+    const cctx = cropCanvas.getContext('2d')!;
+
+    const frames: string[] = [];
+    for (let i = 0; i < frameCount; i++) {
+      const t = frameCount > 1 ? i / (frameCount - 1) : 0;
+      applyInterpolatedVideoPose(t, startPose, endPose);
+      renderer.render(scene, cam);
+      cctx.drawImage(srcCanvas, sx, sy, cw, ch, 0, 0, outW, outH);
+      frames.push(cropCanvas.toDataURL('image/jpeg', 0.84));
+    }
+
+    cam.position.copy(savedPos);
+    ctrl.target.copy(savedTarget);
+    cam.fov = savedFov;
+    cam.updateProjectionMatrix();
+    ctrl.update();
+    renderer.render(scene, cam);
+    return frames;
+  };
+
   const buildCurrentCameraShot = (mode: 'still' | 'video'): Captured3DCameraShot | null => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
@@ -617,6 +702,8 @@ export const Inspector3DSection: React.FC<Props> = ({
           cameraHeightM: Number(cam.position.y.toFixed(1)),
         };
       })();
+      const previewFrames = endPose ? capture3DVideoPreviewFrames(videoStart, endPose, 30) : [videoStart.beautyDataUrl];
+      const motionSummary = endPose ? describeCameraMove(videoStart, endPose, videoDurationSec) : undefined;
       setShutterFlash(true);
       window.setTimeout(() => setShutterFlash(false), 180);
       return {
@@ -632,6 +719,8 @@ export const Inspector3DSection: React.FC<Props> = ({
             }
           : {}),
         videoDurationSec,
+        videoPreviewFrames: previewFrames,
+        videoMotionSummary: motionSummary,
         focalLengthMm: videoStart.focalLengthMm,
         aspectRatio,
         cameraHeightM: videoStart.cameraHeightM,

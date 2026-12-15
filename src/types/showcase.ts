@@ -106,6 +106,8 @@ export interface Captured3DCameraShot {
   endCameraPosition?: [number, number, number];
   endCameraTarget?: [number, number, number];
   videoDurationSec?: number;
+  videoPreviewFrames?: string[];
+  videoMotionSummary?: string;
   focalLengthMm: number;
   aspectRatio: '16:9' | '4:3' | '1:1' | '9:16';
   cameraHeightM: number;

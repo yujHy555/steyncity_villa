@@ -31,15 +31,21 @@ const SECTIONS: { id: SectionId; num: string; label: string }[] = [
 ];
 
 export function App() {
+  const initialSectionIdx = useMemo(() => {
+    if (typeof window === 'undefined') return 0;
+    const sec = new URLSearchParams(window.location.search).get('section');
+    const idx = sec ? SECTIONS.findIndex((s) => s.id === sec) : -1;
+    return idx >= 0 ? idx : 0;
+  }, []);
   const [manifest, setManifest] = useState<ArchPlanShowcaseManifest>(COURTYARD_VILLA_MANIFEST);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(initialSectionIdx);
   // Tracks which horizontal section has finished its 520ms GPU slide transition so heavy WebGL/AI tabs NEVER stutter the slide!
-  const [settledIndex, setSettledIndex] = useState(0);
+  const [settledIndex, setSettledIndex] = useState(initialSectionIdx);
   const [mountedHeavy, setMountedHeavy] = useState<{ inspector: boolean; walkthrough: boolean; studio: boolean; tour360: boolean }>({
-    inspector: false,
-    walkthrough: false,
-    studio: false,
-    tour360: false,
+    inspector: initialSectionIdx === 3,
+    walkthrough: initialSectionIdx === 4,
+    studio: initialSectionIdx === 5,
+    tour360: initialSectionIdx === 6,
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
