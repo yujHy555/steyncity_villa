@@ -53,7 +53,10 @@ export function App() {
     () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
   );
 
-  useEffect(() => ambientAudio.subscribe((st) => setAmbientOn(st.enabled)), []);
+  useEffect(() => {
+    ambientAudio.armAutoStart();
+    return ambientAudio.subscribe((st) => setAmbientOn(st.enabled));
+  }, []);
 
   const toggleFullscreen = useCallback(() => {
     if (typeof document === 'undefined') return;

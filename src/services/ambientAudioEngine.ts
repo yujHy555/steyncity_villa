@@ -49,9 +49,41 @@ class AmbientAudioEngine {
   private carTimer: number | null = null;
   private dogTimer: number | null = null;
   private unlockBound = false;
+  private autoStartArmed = false;
   private userMuted = false;
   private sfxGain: GainNode | null = null;
   private lastDoorSfxAt: Record<string, number> = {};
+
+  /**
+   * Arms automatic ambient soundscape & Web Audio unlock on the user's first click/tap/keypress
+   * (satisfies Chrome/Edge/WebView2 autoplay policies cleanly; respects manual AUDIO OFF mute).
+   */
+  armAutoStart() {
+    if (this.autoStartArmed || typeof window === 'undefined') return;
+    this.autoStartArmed = true;
+    const onFirstGesture = (e: Event) => {
+      // If the user's very first click was directly on the Audio toggle button, let its onClick handle it
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-testid="web-global-ambient-audio-btn"], [data-testid="app-global-ambient-audio-btn"]')) {
+        cleanup();
+        return;
+      }
+      cleanup();
+      if (!this.userMuted && !this.state.enabled) {
+        this.setEnabled(true);
+      } else if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', onFirstGesture, true);
+      window.removeEventListener('keydown', onFirstGesture, true);
+      window.removeEventListener('touchstart', onFirstGesture, true);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', onFirstGesture, { capture: true, passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { capture: true, passive: true });
+  }
 
   getState(): AmbientAudioState {
     return this.state;
@@ -141,7 +173,7 @@ class AmbientAudioEngine {
             b3 = 0.86650 * b3 + white * 0.3104856;
             b4 = 0.55000 * b4 + white * 0.5329522;
             b5 = -0.7616 * b5 - white * 0.0168980;
-            out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
+            out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.24;
             b6 = white * 0.115926;
           }
           // Crossfade last 2048 samples with start for 100% seamless loop
@@ -156,10 +188,10 @@ class AmbientAudioEngine {
         this.ctx = null;
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {
-        this.bindOneShotUnlock();
-      });
+    if (this.ctx && this.ctx.state !== 'running') {
+      // Chrome/Edge never reject resume() outside a gesture — always bind capture-phase gesture unlocker!
+      this.bindOneShotUnlock();
+      this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
@@ -169,14 +201,18 @@ class AmbientAudioEngine {
     this.unlockBound = true;
     const resume = () => {
       this.unlockBound = false;
-      window.removeEventListener('pointerdown', resume);
-      window.removeEventListener('keydown', resume);
-      if (this.state.enabled && this.ctx && this.ctx.state === 'suspended') {
+      window.removeEventListener('pointerdown', resume, true);
+      window.removeEventListener('click', resume, true);
+      window.removeEventListener('keydown', resume, true);
+      window.removeEventListener('touchstart', resume, true);
+      if (this.ctx && this.ctx.state !== 'running') {
         this.ctx.resume().catch(() => {});
       }
     };
-    window.addEventListener('pointerdown', resume, { once: true });
-    window.addEventListener('keydown', resume, { once: true });
+    window.addEventListener('pointerdown', resume, { capture: true, passive: true });
+    window.addEventListener('click', resume, { capture: true, passive: true });
+    window.addEventListener('keydown', resume, { capture: true, passive: true });
+    window.addEventListener('touchstart', resume, { capture: true, passive: true });
   }
 
   private startEngine() {
@@ -188,9 +224,9 @@ class AmbientAudioEngine {
     this.masterGain.gain.setTargetAtTime(this.state.masterVolume, now, 0.35);
 
     this.startWindBed(ctx);
-    this.scheduleNextBird(900);
-    this.scheduleNextCar(12000 + Math.random() * 14000);
-    this.scheduleNextDog(18000 + Math.random() * 18000);
+    this.scheduleNextBird(650);
+    this.scheduleNextCar(9000 + Math.random() * 12000);
+    this.scheduleNextDog(14000 + Math.random() * 14000);
   }
 
   private stopEngine() {
@@ -252,7 +288,7 @@ class AmbientAudioEngine {
     breezeLfo.connect(breezeLfoDepth).connect(breezeLp.frequency);
 
     const breezeGain = ctx.createGain();
-    breezeGain.gain.setValueAtTime(0.24, now);
+    breezeGain.gain.setValueAtTime(0.22, now);
     breezeSrc.connect(breezeLp).connect(breezeGain).connect(windMaster);
 
     // Layer B: Gentle tree leaves rustling in gusts
@@ -267,12 +303,12 @@ class AmbientAudioEngine {
     leafBp.Q.setValueAtTime(0.85, now);
 
     const leafGain = ctx.createGain();
-    leafGain.gain.setValueAtTime(0.065, now);
+    leafGain.gain.setValueAtTime(0.085, now);
 
     const gustLfo = ctx.createOscillator();
     gustLfo.frequency.setValueAtTime(0.12, now);
     const gustDepth = ctx.createGain();
-    gustDepth.gain.setValueAtTime(0.042, now);
+    gustDepth.gain.setValueAtTime(0.052, now);
     gustLfo.connect(gustDepth).connect(leafGain.gain);
 
     leafSrc.connect(leafBp).connect(leafGain).connect(windMaster);
@@ -316,7 +352,7 @@ class AmbientAudioEngine {
         osc.frequency.setValueAtTime(baseFreq, t0);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.016, t0 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.052, t0 + 0.015);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.085);
         osc.connect(g).connect(panner);
         osc.start(t0);
@@ -329,9 +365,9 @@ class AmbientAudioEngine {
     if (roll < 0.34) {
       // Warm garden Ring-Necked Dove 3-note estate coo
       const notes = [
-        { dt: 0.0, dur: 0.24, f0: 530, f1: 565, amp: 0.032 },
-        { dt: 0.34, dur: 0.38, f0: 575, f1: 525, amp: 0.038 },
-        { dt: 0.80, dur: 0.22, f0: 510, f1: 480, amp: 0.025 },
+        { dt: 0.0, dur: 0.24, f0: 530, f1: 565, amp: 0.095 },
+        { dt: 0.34, dur: 0.38, f0: 575, f1: 525, amp: 0.115 },
+        { dt: 0.80, dur: 0.22, f0: 510, f1: 480, amp: 0.078 },
       ];
       for (const n of notes) {
         const osc = ctx.createOscillator();
@@ -361,7 +397,7 @@ class AmbientAudioEngine {
         osc.frequency.exponentialRampToValueAtTime(fEnd, t0 + dur);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.024 + Math.random() * 0.014, t0 + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.068 + Math.random() * 0.036, t0 + 0.012);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
         osc.connect(g).connect(panner);
         osc.start(t0);
@@ -382,7 +418,7 @@ class AmbientAudioEngine {
         lp.frequency.setValueAtTime(4800, t0);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.022, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.064, t0 + 0.02);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.17);
         osc.connect(lp).connect(g).connect(panner);
         osc.start(t0);
@@ -424,7 +460,7 @@ class AmbientAudioEngine {
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.11, now + dur * 0.48);
+    g.gain.exponentialRampToValueAtTime(0.16, now + dur * 0.48);
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     const panner = ctx.createStereoPanner();
@@ -481,7 +517,7 @@ class AmbientAudioEngine {
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.052, t0 + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.125, t0 + 0.018);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
       osc.connect(formant).connect(distLp).connect(g).connect(panner);
@@ -497,7 +533,7 @@ class AmbientAudioEngine {
       nBp.Q.setValueAtTime(1.8, t0);
       const nGain = ctx.createGain();
       nGain.gain.setValueAtTime(0.0001, t0);
-      nGain.gain.exponentialRampToValueAtTime(0.036, t0 + 0.016);
+      nGain.gain.exponentialRampToValueAtTime(0.075, t0 + 0.016);
       nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur * 0.9);
       nSrc.connect(nBp).connect(nGain).connect(panner);
       nSrc.start(t0);
@@ -537,7 +573,7 @@ class AmbientAudioEngine {
 
   private renderDoorSfxNodes(ctx: AudioContext, kind: 'hinged' | 'pivot' | 'sliding' | 'garage', opening: boolean) {
     if (!this.sfxGain || !this.pinkNoiseBuf) return;
-    this.sfxGain.gain.setTargetAtTime(Math.max(0.55, this.state.masterVolume * 1.45), ctx.currentTime, 0.02);
+    this.sfxGain.gain.setTargetAtTime(Math.max(0.85, this.state.masterVolume * 1.5), ctx.currentTime, 0.015);
     const out = this.sfxGain;
     const now = ctx.currentTime;
     const pitchJitter = 0.96 + Math.random() * 0.08;
