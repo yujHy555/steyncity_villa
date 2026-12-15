@@ -3036,11 +3036,10 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
     }),
   );
 
-  // Standardized Fixed Architectural Road, Curb & Sidewalk Dimensions (100% aligned, small precast curb tiling!)
+  // Standardized Fixed Architectural Road, Curb & Sidewalk Dimensions (100% flush-joined corners, small 1.0m precast curbstone blocks!)
   const CURB_W = 0.22;
   const SIDEWALK_DECK_W = 1.50;
   const SIDEWALK_TOTAL_W = CURB_W + SIDEWALK_DECK_W; // 1.72m exact
-  const CORNER_R = 2.40; // smooth quarter-circle corner pavement fillet radius!
 
   const addSidewalkStrip = (w: number, d: number, cx: number, cz: number, tileLen = 2.0) => {
     const geo = trackGeo(makeBoxGeoWorldUV(w, 0.14, d, tileLen, tileLen));
@@ -3057,90 +3056,6 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
     mesh.position.set(cx, -0.028, cz);
     mesh.receiveShadow = true;
     roadPbrGroup.add(mesh);
-  };
-
-  // Smooth Curved Quarter-Circle Corner Pavement & Curb Fillet Helper (zero jagged 90-degree corners!)
-  const addCurvedCornerApron = (cx: number, cz: number, startAngle: number, endAngle: number) => {
-    const segs = 16;
-    const buildArcStrip = (rInner: number, rOuter: number, h: number, yCenter: number, mat: THREE.Material, uvScale: number) => {
-      const positions: number[] = [];
-      const uvs: number[] = [];
-      const indices: number[] = [];
-      const yTop = yCenter + h * 0.5;
-      const yBot = yCenter - h * 0.5;
-      // Top surface
-      let baseIdx = 0;
-      for (let i = 0; i <= segs; i++) {
-        const t = i / segs;
-        const a = startAngle + (endAngle - startAngle) * t;
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
-        const arcLen = Math.abs(endAngle - startAngle) * ((rInner + rOuter) * 0.5) * t;
-        positions.push(cx + ca * rInner, yTop, cz + sa * rInner, cx + ca * rOuter, yTop, cz + sa * rOuter);
-        uvs.push(arcLen / uvScale, 0, arcLen / uvScale, (rOuter - rInner) / uvScale);
-        if (i > 0) {
-          const p = baseIdx + (i - 1) * 2;
-          indices.push(p, p + 1, p + 2, p + 1, p + 3, p + 2);
-        }
-      }
-      // Inner vertical curb face (facing road asphalt)
-      baseIdx = positions.length / 3;
-      for (let i = 0; i <= segs; i++) {
-        const t = i / segs;
-        const a = startAngle + (endAngle - startAngle) * t;
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
-        const arcLen = Math.abs(endAngle - startAngle) * rInner * t;
-        positions.push(cx + ca * rInner, yBot, cz + sa * rInner, cx + ca * rInner, yTop, cz + sa * rInner);
-        uvs.push(arcLen / uvScale, 0, arcLen / uvScale, h / uvScale);
-        if (i > 0) {
-          const p = baseIdx + (i - 1) * 2;
-          indices.push(p, p + 2, p + 1, p + 1, p + 2, p + 3);
-        }
-      }
-      // Outer vertical edge face
-      baseIdx = positions.length / 3;
-      for (let i = 0; i <= segs; i++) {
-        const t = i / segs;
-        const a = startAngle + (endAngle - startAngle) * t;
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
-        const arcLen = Math.abs(endAngle - startAngle) * rOuter * t;
-        positions.push(cx + ca * rOuter, yBot, cz + sa * rOuter, cx + ca * rOuter, yTop, cz + sa * rOuter);
-        uvs.push(arcLen / uvScale, 0, arcLen / uvScale, h / uvScale);
-        if (i > 0) {
-          const p = baseIdx + (i - 1) * 2;
-          indices.push(p, p + 1, p + 2, p + 1, p + 3, p + 2);
-        }
-      }
-      const geo = trackGeo(new THREE.BufferGeometry());
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      geo.setIndex(indices);
-      geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.receiveShadow = true;
-      roadPbrGroup.add(mesh);
-    };
-    // Curved asphalt corner flare under the fillet so zero terrain peeks through!
-    const flareShape = new THREE.Shape();
-    flareShape.moveTo(0, 0);
-    for (let i = 0; i <= segs; i++) {
-      const a = startAngle + (endAngle - startAngle) * (i / segs);
-      flareShape.lineTo(Math.cos(a) * (CORNER_R + 0.08), Math.sin(a) * (CORNER_R + 0.08));
-    }
-    flareShape.closePath();
-    const flareGeo = trackGeo(new THREE.ShapeGeometry(flareShape));
-    flareGeo.rotateX(Math.PI / 2);
-    const flareMesh = new THREE.Mesh(flareGeo, makeRoadMat(1, 1));
-    flareMesh.position.set(cx, -0.056, cz);
-    flareMesh.receiveShadow = true;
-    roadPbrGroup.add(flareMesh);
-
-    // Curved precast curbstone fillet (r = CORNER_R -> CORNER_R - CURB_W, 1.0m joint tiling)
-    buildArcStrip(CORNER_R - CURB_W, CORNER_R, 0.156, -0.028, curbLipMat, 1.0);
-    // Curved sidewalk pavement fillet (r = CORNER_R - SIDEWALK_TOTAL_W -> CORNER_R - CURB_W)
-    buildArcStrip(Math.max(0.05, CORNER_R - SIDEWALK_TOTAL_W), CORNER_R - CURB_W, 0.14, -0.028, sidewalkMat, 2.0);
   };
 
   const northRoadZ0 = -18.2;
@@ -3165,27 +3080,22 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
   addCurbLip(SURROUND_SIZE, CURB_W, 0, northRoadZ1 + CURB_W / 2);
   addSidewalkStrip(SURROUND_SIZE, SIDEWALK_DECK_W, 0, northRoadZ1 + CURB_W + SIDEWALK_DECK_W / 2);
 
-  // North Side of North Road + West Avenue T-Junction with Smooth Rounded Corner Pavement Sections!
+  // North Side of North Road — CLEANLY SPLIT & FLUSH-JOINED AT WEST AVENUE T-JUNCTION (0.000m gaps & 0.000m overlap!)
   const halfTerrain = SURROUND_SIZE / 2;
-  const nwEndX = westRoadX0 - CORNER_R;
-  const neStartX = westRoadX1 + CORNER_R;
-  const nwLen = nwEndX - -halfTerrain;
-  const neLen = halfTerrain - neStartX;
+  const nwLen = westRoadX0 - -halfTerrain;
+  const neLen = halfTerrain - westRoadX1;
   addCurbLip(nwLen, CURB_W, -halfTerrain + nwLen / 2, northRoadZ0 - CURB_W / 2);
-  addSidewalkStrip(nwLen, SIDEWALK_DECK_W, -halfTerrain + nwLen / 2, northRoadZ0 - CURB_W - SIDEWALK_DECK_W / 2);
-  addCurbLip(neLen, CURB_W, neStartX + neLen / 2, northRoadZ0 - CURB_W / 2);
-  addSidewalkStrip(neLen, SIDEWALK_DECK_W, neStartX + neLen / 2, northRoadZ0 - CURB_W - SIDEWALK_DECK_W / 2);
+  addSidewalkStrip(nwLen - CURB_W, SIDEWALK_DECK_W, -halfTerrain + (nwLen - CURB_W) / 2, northRoadZ0 - CURB_W - SIDEWALK_DECK_W / 2);
+  addCurbLip(neLen, CURB_W, westRoadX1 + neLen / 2, northRoadZ0 - CURB_W / 2);
+  addSidewalkStrip(neLen - CURB_W, SIDEWALK_DECK_W, westRoadX1 + CURB_W + (neLen - CURB_W) / 2, northRoadZ0 - CURB_W - SIDEWALK_DECK_W / 2);
 
-  const wStraightEndZ = northRoadZ0 - CORNER_R;
-  const wStraightLen = wStraightEndZ - westRoadZ0;
-  addCurbLip(CURB_W, wStraightLen, westRoadX0 - CURB_W / 2, westRoadZ0 + wStraightLen / 2);
-  addSidewalkStrip(SIDEWALK_DECK_W, wStraightLen, westRoadX0 - CURB_W - SIDEWALK_DECK_W / 2, westRoadZ0 + wStraightLen / 2);
-  addCurbLip(CURB_W, wStraightLen, westRoadX1 + CURB_W / 2, westRoadZ0 + wStraightLen / 2);
-  addSidewalkStrip(SIDEWALK_DECK_W, wStraightLen, westRoadX1 + CURB_W + SIDEWALK_DECK_W / 2, westRoadZ0 + wStraightLen / 2);
-
-  // Smooth Quarter-Circle Rounded Corner Pavement & Curb Fillets at BOTH T-Junction Corners!
-  addCurvedCornerApron(nwEndX, wStraightEndZ, 0, Math.PI * 0.5);
-  addCurvedCornerApron(neStartX, wStraightEndZ, Math.PI * 0.5, Math.PI);
+  // West Estate Avenue Sidewalks & Curbs — meet North Sidewalk & Curbs dead-flush!
+  const wCurbLen = westRoadLen - CURB_W;
+  const wDeckLen = westRoadLen - SIDEWALK_TOTAL_W;
+  addCurbLip(CURB_W, wCurbLen, westRoadX0 - CURB_W / 2, westRoadZ0 + wCurbLen / 2);
+  addSidewalkStrip(SIDEWALK_DECK_W, wDeckLen, westRoadX0 - CURB_W - SIDEWALK_DECK_W / 2, westRoadZ0 + wDeckLen / 2);
+  addCurbLip(CURB_W, wCurbLen, westRoadX1 + CURB_W / 2, westRoadZ0 + wCurbLen / 2);
+  addSidewalkStrip(SIDEWALK_DECK_W, wDeckLen, westRoadX1 + CURB_W + SIDEWALK_DECK_W / 2, westRoadZ0 + wDeckLen / 2);
 
   // Photoreal Cast-Iron Road Stormwater Catch-Basin Drains & Curb Inlets (Instanced — ONLY 2 Draw Calls Total!)
   const createRoadDrainPbr = () => {
@@ -3323,8 +3233,6 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
   for (let rz = -107; rz <= -21.5; rz += 5.5) {
     dashCoords.push({ x: -17.3, z: rz, rotY: Math.PI / 2, sx: 2.6, sz: 0.14 });
   }
-  // Crisp white T-junction yield/stop bar at West Estate Avenue mouth
-  dashCoords.push({ x: -15.75, z: -18.7, rotY: 0, sx: 2.7, sz: 0.24 });
   const sharedDashGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
   sharedDashGeo.rotateX(-Math.PI / 2);
   const roadDashInst = new THREE.InstancedMesh(sharedDashGeo, roadDashMat, dashCoords.length);
