@@ -470,14 +470,15 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
   const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
   let lastErrorNote: string | null = null;
 
-  // Step 2a: Server-proxied Async Queue via Vercel `/api/ai` (ZERO 60s serverless timeouts!)
+  // Step 2a: Server-proxied Async Queue via Vercel `/api/ai` (Google Veo 3.1 Fast → Kling 2.1 Pro, ZERO 60s timeouts!)
   if (req.provider !== 'demo' && !req.falKey?.trim()) {
     try {
-      req.onProgress?.('Step 2/2: Submitting Start → End keyframes to Fal.ai Kling Pro video queue…');
+      req.onProgress?.('Step 2/2: Uploading photoreal keyframes & starting Veo 3.1 Fast / Kling 2.1 Pro video…');
       const startIsHttp = /^https?:\/\//i.test(startFrameUrl);
       const endIsHttp = Boolean(endFrameUrl && /^https?:\/\//i.test(endFrameUrl));
       const imgData = startIsHttp ? null : await toFullColorSnapBase64(startFrameUrl, 1280);
       const endData = endFrameUrl && !endIsHttp ? await toFullColorSnapBase64(endFrameUrl, 1280) : null;
+      const targetResLabel = (req.targetHeight ?? 720) >= 1080 ? '1080p' : '720p';
 
       const submitRes = await fetch('/api/ai', {
         method: 'POST',
@@ -496,6 +497,7 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
             : {}),
           durationSec: req.durationSec ?? 5,
           aspectRatio: req.aspectRatio ?? '16:9',
+          resolution: targetResLabel,
         }),
       });
 
@@ -505,17 +507,20 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
           videoUrl?: string;
           statusUrl?: string;
           responseUrl?: string;
+          modelLabel?: string;
           reason?: string;
         };
+        const activeModelLabel = subJson.modelLabel || 'Veo 3.1 Fast / Kling 2.1 Pro';
         if (subJson.videoUrl) {
-          return { videoUrl: subJson.videoUrl, providerUsed: 'fal' };
+          return { videoUrl: subJson.videoUrl, providerUsed: 'fal', note: `Generated via ${activeModelLabel}` };
         }
         if (subJson.statusUrl && subJson.responseUrl) {
           const startedAt = Date.now();
-          for (let attempt = 0; attempt < 75; attempt++) {
-            await sleep(3000);
+          let consecutivePollErrors = 0;
+          for (let attempt = 0; attempt < 95; attempt++) {
+            await sleep(2500);
             const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-            req.onProgress?.(`Generating Photoreal AI Video via Fal.ai Kling Pro (${elapsedSec}s elapsed)…`);
+            req.onProgress?.(`Rendering Photoreal AI Video via ${activeModelLabel} (${elapsedSec}s elapsed)…`);
             const pollRes = await fetch('/api/ai', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -525,25 +530,37 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
                 responseUrl: subJson.responseUrl,
               }),
             });
-            if (!pollRes.ok) continue;
+            if (!pollRes.ok) {
+              consecutivePollErrors++;
+              const errTxt = (await pollRes.text().catch(() => '')).slice(0, 140);
+              if (consecutivePollErrors >= 5) {
+                lastErrorNote = `Status poll HTTP ${pollRes.status}${errTxt ? `: ${errTxt}` : ''}`;
+                break;
+              }
+              continue;
+            }
+            consecutivePollErrors = 0;
             const st = (await pollRes.json()) as { status?: string; videoUrl?: string; reason?: string; queuePosition?: number };
             if (st.status === 'COMPLETED' && st.videoUrl) {
-              return { videoUrl: st.videoUrl, providerUsed: 'fal' };
+              return { videoUrl: st.videoUrl, providerUsed: 'fal', note: `Generated via ${activeModelLabel} in ${elapsedSec}s` };
             }
             if (st.status === 'FAILED') {
-              lastErrorNote = st.reason || 'Fal.ai video generation failed.';
+              lastErrorNote = st.reason || `${activeModelLabel} video generation failed.`;
               break;
             }
             if (typeof st.queuePosition === 'number') {
-              req.onProgress?.(`Fal.ai Kling Pro queue position #${st.queuePosition + 1} (${elapsedSec}s elapsed)…`);
+              req.onProgress?.(`${activeModelLabel} queued (#${st.queuePosition + 1} · ${elapsedSec}s)…`);
+            } else if (st.status) {
+              req.onProgress?.(`${activeModelLabel}: ${st.status} (${elapsedSec}s elapsed)…`);
             }
           }
-          if (!lastErrorNote) lastErrorNote = 'AI Video timed out after 3.5 minutes in Fal queue.';
+          if (!lastErrorNote) lastErrorNote = `${activeModelLabel} timed out after 4 minutes in Fal queue.`;
         } else if (subJson.reason) {
           lastErrorNote = subJson.reason;
         }
       } else {
-        lastErrorNote = `Video API returned HTTP ${submitRes.status}`;
+        const errTxt = (await submitRes.text().catch(() => '')).slice(0, 140);
+        lastErrorNote = `Video API returned HTTP ${submitRes.status}${errTxt ? `: ${errTxt}` : ''}`;
       }
     } catch (e) {
       lastErrorNote = e instanceof Error ? e.message : 'Network error submitting AI video.';

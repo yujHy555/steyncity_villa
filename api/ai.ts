@@ -28,6 +28,42 @@ function isValidFalKeyFormat(key: string): boolean {
   return key.length >= 20 && (key.startsWith('fal_') || key.includes(':'));
 }
 
+async function uploadBase64ToFalCdn(
+  base64: string,
+  mimeType: string,
+  falKey: string,
+  prefix = 'archplan_media',
+): Promise<string | null> {
+  try {
+    const ext = mimeType.includes('png') ? 'png' : 'jpg';
+    const initRes = await fetch('https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Key ${falKey}`,
+      },
+      body: JSON.stringify({
+        file_name: `${prefix}_${Date.now()}.${ext}`,
+        content_type: mimeType || 'image/jpeg',
+      }),
+    });
+    if (!initRes.ok) return null;
+    const { upload_url, file_url } = (await initRes.json()) as { upload_url?: string; file_url?: string };
+    if (!upload_url || !file_url) return null;
+    const binaryStr = atob(base64);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+    const putRes = await fetch(upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': mimeType || 'image/jpeg' },
+      body: bytes,
+    });
+    return putRes.ok ? file_url : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(): Promise<Response> {
   const env = getServerEnv();
   const geminiKey = cleanKey(env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.GOOGLE_API_KEY);
@@ -58,6 +94,7 @@ export async function POST(req: Request): Promise<Response> {
       endReferenceUrl?: string;
       durationSec?: number;
       aspectRatio?: string;
+      resolution?: string;
       statusUrl?: string;
       responseUrl?: string;
     };
@@ -72,38 +109,13 @@ export async function POST(req: Request): Promise<Response> {
       if (!body.referenceBase64) {
         return jsonResponse({ fallback: true, reason: 'Missing panorama image data.' }, 400);
       }
-      try {
-        const contentType = body.mimeType || 'image/jpeg';
-        const initRes = await fetch('https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Key ${falKey}`,
-          },
-          body: JSON.stringify({
-            file_name: `archplan_360_${Date.now()}.jpg`,
-            content_type: contentType,
-          }),
-        });
-        if (initRes.ok) {
-          const { upload_url, file_url } = (await initRes.json()) as { upload_url?: string; file_url?: string };
-          if (upload_url && file_url) {
-            const binaryStr = atob(body.referenceBase64);
-            const bytes = new Uint8Array(binaryStr.length);
-            for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
-            const putRes = await fetch(upload_url, {
-              method: 'PUT',
-              headers: { 'Content-Type': contentType },
-              body: bytes,
-            });
-            if (putRes.ok) {
-              return jsonResponse({ url: file_url });
-            }
-          }
-        }
-      } catch {
-        // graceful fallback
-      }
+      const hosted = await uploadBase64ToFalCdn(
+        body.referenceBase64,
+        body.mimeType || 'image/jpeg',
+        falKey,
+        'archplan_360',
+      );
+      if (hosted) return jsonResponse({ url: hosted });
       return jsonResponse({ fallback: true, reason: 'Could not upload panorama to cloud CDN.' });
     }
 
@@ -147,53 +159,90 @@ export async function POST(req: Request): Promise<Response> {
           reason: 'Vercel FAL_KEY has an invalid format — create a key at fal.ai/dashboard/keys and paste the full key.',
         });
       }
-      const startUri =
-        body.referenceUrl && /^https?:\/\//i.test(body.referenceUrl)
-          ? body.referenceUrl
-          : body.referenceBase64
-            ? `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`
-            : '';
+      // Upload base64 frames to Fal CDN first so every video model receives crisp public HTTPS URLs (never chokes on 2MB data URIs!)
+      let startUri =
+        body.referenceUrl && /^https?:\/\//i.test(body.referenceUrl) ? body.referenceUrl : '';
+      if (!startUri && body.referenceBase64) {
+        startUri =
+          (await uploadBase64ToFalCdn(body.referenceBase64, body.mimeType || 'image/jpeg', falKey, 'video_start')) ||
+          `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
+      }
       if (!body.prompt || !startUri) {
         return jsonResponse({ fallback: true, reason: 'Missing start image or prompt for AI video generation.' });
       }
-      const tailUri =
-        body.endReferenceUrl && /^https?:\/\//i.test(body.endReferenceUrl)
-          ? body.endReferenceUrl
-          : body.endReferenceBase64
-            ? `data:${body.endMimeType || 'image/jpeg'};base64,${body.endReferenceBase64}`
-            : undefined;
-      const klingDuration = (body.durationSec ?? 5) >= 8 ? '10' : '5';
+      let tailUri =
+        body.endReferenceUrl && /^https?:\/\//i.test(body.endReferenceUrl) ? body.endReferenceUrl : undefined;
+      if (!tailUri && body.endReferenceBase64) {
+        tailUri =
+          (await uploadBase64ToFalCdn(body.endReferenceBase64, body.endMimeType || 'image/jpeg', falKey, 'video_end')) ||
+          `data:${body.endMimeType || 'image/jpeg'};base64,${body.endReferenceBase64}`;
+      }
 
-      const queueCandidates: Array<{ model: string; payload: Record<string, unknown> }> = tailUri
+      const durNum = body.durationSec ?? 5;
+      const veoDuration = durNum <= 4 ? '4s' : durNum <= 6 ? '6s' : '8s';
+      const veoAspect = body.aspectRatio === '9:16' ? '9:16' : body.aspectRatio === '16:9' ? '16:9' : 'auto';
+      const veoRes = body.resolution === '1080p' ? '1080p' : '720p';
+      const klingDuration = durNum >= 8 ? '10' : '5';
+
+      // Fastest & highest-realism Start→End video pipeline: Google Veo 3.1 Fast first, then Kling 2.1 Pro!
+      const queueCandidates: Array<{ model: string; label: string; payload: Record<string, unknown> }> = tailUri
         ? [
             {
-              model: 'fal-ai/kling-video/v1.6/pro/image-to-video',
+              model: 'fal-ai/veo3.1/fast/first-last-frame-to-video',
+              label: 'Google Veo 3.1 Fast (Start → End)',
+              payload: {
+                prompt: body.prompt,
+                first_frame_url: startUri,
+                last_frame_url: tailUri,
+                duration: veoDuration,
+                aspect_ratio: veoAspect,
+                resolution: veoRes,
+                generate_audio: false,
+              },
+            },
+            {
+              model: 'fal-ai/kling-video/v2.1/pro/image-to-video',
+              label: 'Kling 2.1 Pro (Start → End)',
               payload: {
                 prompt: body.prompt,
                 image_url: startUri,
                 tail_image_url: tailUri,
                 duration: klingDuration,
-                aspect_ratio: body.aspectRatio || '16:9',
+                cfg_scale: 0.5,
               },
             },
             {
-              model: 'fal-ai/kling-video/v1.6/standard/image-to-video',
+              model: 'fal-ai/kling-video/v2.1/standard/image-to-video',
+              label: 'Kling 2.1 Standard',
               payload: {
                 prompt: body.prompt,
                 image_url: startUri,
                 duration: klingDuration,
-                aspect_ratio: body.aspectRatio || '16:9',
+                cfg_scale: 0.5,
               },
             },
           ]
         : [
             {
-              model: 'fal-ai/kling-video/v1.6/standard/image-to-video',
+              model: 'fal-ai/veo3.1/fast/image-to-video',
+              label: 'Google Veo 3.1 Fast',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                duration: veoDuration,
+                aspect_ratio: veoAspect,
+                resolution: veoRes,
+                generate_audio: false,
+              },
+            },
+            {
+              model: 'fal-ai/kling-video/v2.1/standard/image-to-video',
+              label: 'Kling 2.1 Standard',
               payload: {
                 prompt: body.prompt,
                 image_url: startUri,
                 duration: klingDuration,
-                aspect_ratio: body.aspectRatio || '16:9',
+                cfg_scale: 0.5,
               },
             },
           ];
@@ -214,7 +263,13 @@ export async function POST(req: Request): Promise<Response> {
             video?: { url?: string };
           };
           if (data.video?.url) {
-            return jsonResponse({ status: 'COMPLETED', videoUrl: data.video.url, providerUsed: 'fal', model: candidate.model });
+            return jsonResponse({
+              status: 'COMPLETED',
+              videoUrl: data.video.url,
+              providerUsed: 'fal',
+              model: candidate.model,
+              modelLabel: candidate.label,
+            });
           }
           if (data.request_id || data.status_url) {
             return jsonResponse({
@@ -223,6 +278,7 @@ export async function POST(req: Request): Promise<Response> {
               statusUrl: data.status_url || `https://queue.fal.run/${candidate.model}/requests/${data.request_id}/status`,
               responseUrl: data.response_url || `https://queue.fal.run/${candidate.model}/requests/${data.request_id}`,
               model: candidate.model,
+              modelLabel: candidate.label,
             });
           }
         } else {
@@ -271,9 +327,14 @@ export async function POST(req: Request): Promise<Response> {
             reason: redactSecret(`Fal video fetch HTTP ${outRes.status}${errTxt ? `: ${errTxt}` : ''}`, falKey),
           });
         }
-        const out = (await outRes.json()) as { video?: { url?: string } };
-        if (out.video?.url) {
-          return jsonResponse({ status: 'COMPLETED', videoUrl: out.video.url, providerUsed: 'fal' });
+        const out = (await outRes.json()) as {
+          video?: { url?: string };
+          data?: { video?: { url?: string } };
+          video_url?: string;
+        };
+        const finalVideoUrl = out.video?.url || out.data?.video?.url || out.video_url;
+        if (finalVideoUrl) {
+          return jsonResponse({ status: 'COMPLETED', videoUrl: finalVideoUrl, providerUsed: 'fal' });
         }
         return jsonResponse({ status: 'FAILED', reason: 'Fal.ai completed but returned no video URL.' });
       }

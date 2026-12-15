@@ -388,12 +388,12 @@ export const RenderStudioSection: React.FC<Props> = ({
         setVideoUrl(res.videoUrl);
         const engineLabel =
           aiEngine === 'nano-banana-pro'
-            ? 'NANO BANANA 3 PRO + KLING PRO'
+            ? 'NANO BANANA 3 PRO + VEO 3.1 FAST'
             : aiEngine === 'nano-banana'
-              ? 'NANO BANANA 2.5 + KLING PRO'
-              : 'FAL.AI KLING PRO';
-        setStatusNote(`Live ${activeVideoRes.width}×${activeVideoRes.height} AI Video ready (${engineLabel})!`);
-        setPopupFitMode('fit');
+              ? 'NANO BANANA 2.5 + VEO 3.1 FAST'
+              : 'VEO 3.1 FAST / KLING 2.1 PRO';
+        setStatusNote(res.note ? `${res.note} • Ready to Save!` : `Live AI Video ready (${engineLabel})!`);
+        setPopupFitMode('actual');
         setPopupVideo({
           videoUrl: res.videoUrl,
           width: activeVideoRes.width,
@@ -674,10 +674,10 @@ export const RenderStudioSection: React.FC<Props> = ({
             >
               {outputMode === 'video' ? (
                 <>
-                  <option value="nano-banana-pro">Nano Banana 3 Pro Keyframes + Fal Kling 1.6 Pro Video</option>
-                  <option value="nano-banana">Nano Banana 2.5 Keyframes + Fal Kling 1.6 Pro Video</option>
-                  <option value="fal">Fal.ai Kling 1.6 Pro Direct (Start → End 3D Video)</option>
-                  <option value="auto">Auto Best Available (Photoreal Keyframes + Kling Pro)</option>
+                  <option value="nano-banana-pro">Nano Banana 3 Pro Keyframes + Veo 3.1 Fast / Kling 2.1 Pro</option>
+                  <option value="nano-banana">Nano Banana 2.5 Keyframes + Veo 3.1 Fast / Kling 2.1 Pro</option>
+                  <option value="fal">Veo 3.1 Fast / Kling 2.1 Pro Direct (Start → End)</option>
+                  <option value="auto">Auto Best Available (Photoreal Keyframes + Veo 3.1 Fast)</option>
                 </>
               ) : (
                 <>
@@ -862,13 +862,20 @@ export const RenderStudioSection: React.FC<Props> = ({
         {outputMode === 'video' ? (
           <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#12161F]">
             {videoUrl ? (
-              <div className="relative flex h-full w-full items-center justify-center bg-[#0c1018]">
-                <video src={videoUrl} controls autoPlay loop playsInline className="h-full w-full object-contain" />
+              <div className="relative flex h-full w-full items-center justify-center overflow-auto bg-[#0c1018] p-4">
+                <video
+                  src={videoUrl}
+                  controls
+                  autoPlay
+                  loop
+                  playsInline
+                  style={{ width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%', display: 'block', borderRadius: 6 }}
+                />
                 <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      setPopupFitMode('fit');
+                      setPopupFitMode('actual');
                       setPopupVideo({
                         videoUrl,
                         width: activeVideoRes.width,
@@ -894,7 +901,7 @@ export const RenderStudioSection: React.FC<Props> = ({
                 </div>
               </div>
             ) : (
-              <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#0e121a]">
+              <div className="relative flex h-full w-full items-center justify-center overflow-auto bg-[#0e121a] p-4">
                 {(() => {
                   const seq = capturedShot?.videoPreviewFrames;
                   const hasReal3DSeq = Boolean(seq && seq.length > 1);
@@ -904,14 +911,13 @@ export const RenderStudioSection: React.FC<Props> = ({
                       {hasReal3DSeq ? (
                         <canvas
                           ref={previewCanvasRef}
-                          className="h-full w-full object-contain"
-                          style={{ objectFit: 'contain' }}
+                          style={{ width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%', display: 'block', borderRadius: 6 }}
                         />
                       ) : (
                         <img
                           src={renderedUrl}
                           alt="Exact 3D Camera Animation Frame"
-                          className="h-full w-full object-contain"
+                          style={{ width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%', display: 'block', borderRadius: 6 }}
                         />
                       )}
                       <div className="pointer-events-none absolute top-4 left-4 z-20 rounded-full border border-white/25 bg-black/75 px-3 py-1 font-mono-tech text-[10px] font-semibold tracking-[0.14em] text-[#F5EAD6] backdrop-blur-xs">
@@ -1142,9 +1148,7 @@ export const RenderStudioSection: React.FC<Props> = ({
                   onClick={() => setPopupFitMode((m) => (m === 'actual' ? 'fit' : 'actual'))}
                   className="rounded border border-white/25 bg-white/10 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-white/20"
                 >
-                  {popupFitMode === 'actual'
-                    ? `1:1 EXACT SIZE (${popupVideo.width}×${popupVideo.height})`
-                    : 'FIT TO SCREEN'}
+                  {popupFitMode === 'actual' ? '1:1 ORIGINAL SIZE (NO UPSCALE)' : 'CONTAIN IN SCREEN (NO UPSCALE)'}
                 </button>
                 {popupVideo.videoUrl ? (
                   <>
@@ -1207,19 +1211,21 @@ export const RenderStudioSection: React.FC<Props> = ({
                     style={
                       popupFitMode === 'actual'
                         ? {
-                            width: `${popupVideo.width}px`,
-                            height: `${popupVideo.height}px`,
+                            width: 'auto',
+                            height: 'auto',
                             maxWidth: 'none',
                             maxHeight: 'none',
+                            display: 'block',
                             borderRadius: '8px',
                             border: '1px solid rgba(255,255,255,0.2)',
                             background: '#000',
                           }
                         : {
-                            maxWidth: '92vw',
-                            maxHeight: '82vh',
                             width: 'auto',
                             height: 'auto',
+                            maxWidth: '92vw',
+                            maxHeight: '82vh',
+                            display: 'block',
                             borderRadius: '8px',
                             border: '1px solid rgba(255,255,255,0.2)',
                             background: '#000',
@@ -1232,24 +1238,24 @@ export const RenderStudioSection: React.FC<Props> = ({
                     style={
                       popupFitMode === 'actual'
                         ? {
-                            width: `${popupVideo.width}px`,
-                            height: `${popupVideo.height}px`,
-                            maxWidth: 'none',
-                            maxHeight: 'none',
-                            borderRadius: '8px',
-                            border: '1px solid rgba(255,255,255,0.2)',
-                            background: '#000',
-                            objectFit: 'contain',
-                          }
-                        : {
-                            maxWidth: '92vw',
-                            maxHeight: '82vh',
                             width: 'auto',
                             height: 'auto',
+                            maxWidth: 'none',
+                            maxHeight: 'none',
+                            display: 'block',
                             borderRadius: '8px',
                             border: '1px solid rgba(255,255,255,0.2)',
                             background: '#000',
-                            objectFit: 'contain',
+                          }
+                        : {
+                            width: 'auto',
+                            height: 'auto',
+                            maxWidth: '92vw',
+                            maxHeight: '82vh',
+                            display: 'block',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            background: '#000',
                           }
                     }
                   />
