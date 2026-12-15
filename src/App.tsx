@@ -12,10 +12,12 @@ import type { ArchPlanShowcaseManifest, Captured3DCameraShot, MaterialSwatch, Ma
 const loadInspectorChunk = () => import('./components/Inspector3DSection');
 const loadWalkthroughChunk = () => import('./components/WalkthroughSection');
 const loadRenderStudioChunk = () => import('./components/RenderStudioSection');
+const loadTour360Chunk = () => import('./components/Tour360Section');
 
 const Inspector3DSection = lazy(() => loadInspectorChunk().then((m) => ({ default: m.Inspector3DSection })));
 const WalkthroughSection = lazy(() => loadWalkthroughChunk().then((m) => ({ default: m.WalkthroughSection })));
 const RenderStudioSection = lazy(() => loadRenderStudioChunk().then((m) => ({ default: m.RenderStudioSection })));
+const Tour360Section = lazy(() => loadTour360Chunk().then((m) => ({ default: m.Tour360Section })));
 
 const SECTIONS: { id: SectionId; num: string; label: string }[] = [
   { id: 'overview', num: '01', label: 'OVERVIEW' },
@@ -24,7 +26,8 @@ const SECTIONS: { id: SectionId; num: string; label: string }[] = [
   { id: 'inspector-3d', num: '04', label: '3D INSPECTOR' },
   { id: 'walkthrough', num: '05', label: 'WALKTHROUGH' },
   { id: 'render-studio', num: '06', label: 'AI RENDER STUDIO' },
-  { id: 'enquire', num: '07', label: 'ENQUIRE' },
+  { id: 'tour-360', num: '07', label: '360° TOUR' },
+  { id: 'enquire', num: '08', label: 'ENQUIRE' },
 ];
 
 export function App() {
@@ -32,10 +35,11 @@ export function App() {
   const [activeIndex, setActiveIndex] = useState(0);
   // Tracks which horizontal section has finished its 520ms GPU slide transition so heavy WebGL/AI tabs NEVER stutter the slide!
   const [settledIndex, setSettledIndex] = useState(0);
-  const [mountedHeavy, setMountedHeavy] = useState<{ inspector: boolean; walkthrough: boolean; studio: boolean }>({
+  const [mountedHeavy, setMountedHeavy] = useState<{ inspector: boolean; walkthrough: boolean; studio: boolean; tour360: boolean }>({
     inspector: false,
     walkthrough: false,
     studio: false,
+    tour360: false,
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
@@ -164,6 +168,7 @@ export function App() {
       if (activeIndex === 3) setMountedHeavy((p) => (p.inspector ? p : { ...p, inspector: true }));
       if (activeIndex === 4) setMountedHeavy((p) => (p.walkthrough ? p : { ...p, walkthrough: true }));
       if (activeIndex === 5) setMountedHeavy((p) => (p.studio ? p : { ...p, studio: true }));
+      if (activeIndex === 6) setMountedHeavy((p) => (p.tour360 ? p : { ...p, tour360: true }));
     }, 540);
     return () => window.clearTimeout(timer);
   }, [activeIndex]);
@@ -172,7 +177,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || activeIndex === 4) return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || activeIndex === 4 || activeIndex === 6) return;
       if (e.key === 'PageDown') {
         e.preventDefault();
         scrollToSection(activeIndex + 1);
@@ -298,7 +303,7 @@ export function App() {
               <span>LOAD EXPORT</span>
             </button>
             <button
-              onClick={() => scrollToSection(6)}
+              onClick={() => scrollToSection(7)}
               className="rounded bg-[#8C7758] px-4 py-2 text-[11px] font-semibold tracking-[0.16em] text-white shadow-xs transition hover:bg-[#6E5C42]"
             >
               {manifest.brand.ctaLabel}
@@ -394,7 +399,7 @@ export function App() {
           <FloorPlansSection
             manifest={manifest}
             onJumpToWalkthrough={() => scrollToSection(4)}
-            onJumpToEnquire={() => scrollToSection(6)}
+            onJumpToEnquire={() => scrollToSection(7)}
           />
         </div>
         <div className="h-full w-full flex-shrink-0">
@@ -490,6 +495,29 @@ export function App() {
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
               OPENING AI RENDER STUDIO...
+            </div>
+          )}
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          {mountedHeavy.tour360 ? (
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#0c1018] text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">
+                  INITIALIZING 360° DEPTH-PARALLAX TOUR STUDIO…
+                </div>
+              }
+            >
+              <Tour360Section
+                manifest={manifest}
+                zoneMaterials={zoneMaterials}
+                geminiKey={geminiKey}
+                falKey={falKey}
+                capturedShot={capturedCameraShot}
+              />
+            </Suspense>
+          ) : (
+            <div className="flex h-full w-full items-center justify-center bg-[#0c1018] text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">
+              INITIALIZING 360° DEPTH-PARALLAX TOUR STUDIO…
             </div>
           )}
         </div>

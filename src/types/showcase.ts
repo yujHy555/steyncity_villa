@@ -5,6 +5,7 @@ export type SectionId =
   | 'inspector-3d'
   | 'walkthrough'
   | 'render-studio'
+  | 'tour-360'
   | 'enquire';
 
 export interface ShowcaseSlide {

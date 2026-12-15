@@ -58,6 +58,33 @@ export async function POST(req: Request): Promise<Response> {
     const provider = body.provider ?? 'auto';
     const reasons: string[] = [];
 
+    if (body.action === 'estimate-depth') {
+      if (!falKey || !isValidFalKeyFormat(falKey)) {
+        return jsonResponse({ fallback: true, reason: 'FAL_KEY not configured for cloud Depth Anything V2.' });
+      }
+      if (!body.referenceBase64) {
+        return jsonResponse({ fallback: true, reason: 'Missing image for depth estimation.' });
+      }
+      try {
+        const depthRes = await fetch('https://fal.run/fal-ai/image-preprocessors/depth-anything/v2', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` },
+          body: JSON.stringify({
+            image_url: `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`,
+          }),
+        });
+        if (depthRes.ok) {
+          const data = (await depthRes.json()) as { image?: { url?: string } };
+          if (data.image?.url) {
+            return jsonResponse({ depthUrl: data.image.url, providerUsed: 'fal-depth-v2' });
+          }
+        }
+      } catch {
+        // graceful fallback to client-side architectural depth heuristic
+      }
+      return jsonResponse({ fallback: true, reason: 'Depth Anything V2 unavailable; using instant architectural depth map.' });
+    }
+
     if (body.action === 'render-video') {
       if (!falKey) {
         return jsonResponse({
