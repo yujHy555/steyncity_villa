@@ -145,8 +145,8 @@ export const Panorama360Viewer: React.FC<Props> = ({
     matRef.current = mat;
 
     const sphereMesh = new THREE.Mesh(sphereGeo, mat);
-    // Rotate sphere so equirectangular center (u=0.5) aligns cleanly with North (-Z)
-    sphereMesh.rotation.y = Math.PI / 2;
+    // Rotate inverted sphere by -PI/2 so equirectangular center (u=0.5, North -Z) sits straight ahead at yaw=0 matching all hotspots & radar!
+    sphereMesh.rotation.y = -Math.PI / 2;
     scene.add(sphereMesh);
 
     let yaw = 0; // 0 = looking North (-Z), +PI/2 = East (+X)
