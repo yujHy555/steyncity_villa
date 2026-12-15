@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Camera,
   Columns2,
@@ -6,11 +7,13 @@ import {
   Film,
   Image as ImageIcon,
   KeyRound,
+  Maximize2,
   Minus,
   Pause,
   Play,
   Plus,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { generateShowcaseRender, generateShowcaseVideo, type ShowcaseAiProvider } from '../services/showcaseAiService';
 import type { ZoneMaterialsState } from '../three/CourtyardVillaScene';
@@ -106,6 +109,25 @@ export const RenderStudioSection: React.FC<Props> = ({
   const [isRendering, setIsRendering] = useState(false);
   const [statusNote, setStatusNote] = useState<string>('Frame any angle in 04 / 3D Inspector Camera Mode or choose a preset below.');
   const [showKeyModal, setShowKeyModal] = useState(false);
+  const [popupRender, setPopupRender] = useState<{
+    imageUrl: string;
+    beforeUrl: string;
+    width: number;
+    height: number;
+    providerLabel: string;
+    lightingLabel: string;
+  } | null>(null);
+  const [popupFitMode, setPopupFitMode] = useState<'actual' | 'fit'>('actual');
+  const [popupShowBefore, setPopupShowBefore] = useState(false);
+
+  useEffect(() => {
+    if (!popupRender) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPopupRender(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [popupRender]);
 
   const latestShotRef = useRef<Captured3DCameraShot | null>(capturedShot ?? null);
   latestShotRef.current = capturedShot ?? null;
@@ -214,17 +236,24 @@ export const RenderStudioSection: React.FC<Props> = ({
       });
       // Ignore stale result if user snapped a newer camera view while this render was in flight!
       if (reqId !== renderSeqRef.current) return;
+      const resolvedBeforeUrl = activeShot ? activeShot.beautyDataUrl : activeVp.dayUrl;
       setRenderedUrl(res.imageUrl);
-      if (activeShot) {
-        setBeforeUrl(activeShot.beautyDataUrl);
-      } else {
-        setBeforeUrl(activeVp.dayUrl);
-      }
+      setBeforeUrl(resolvedBeforeUrl);
       playRealityWipe();
       setStatusNote(
         res.note ??
           `Rendered (${activeImageRes.width}×${activeImageRes.height}) via ${res.providerUsed.toUpperCase()} • Exact 1:1 3D Camera Locked • Ready to Download`,
       );
+      setPopupFitMode('actual');
+      setPopupShowBefore(false);
+      setPopupRender({
+        imageUrl: res.imageUrl,
+        beforeUrl: resolvedBeforeUrl,
+        width: activeImageRes.width,
+        height: activeImageRes.height,
+        providerLabel: res.providerUsed.toUpperCase(),
+        lightingLabel: selectedLighting,
+      });
     } catch (e) {
       if (reqId !== renderSeqRef.current) return;
       setStatusNote(e instanceof Error ? e.message : 'Render request failed');
@@ -756,6 +785,25 @@ export const RenderStudioSection: React.FC<Props> = ({
                 </button>
               </div>
               <button
+                type="button"
+                onClick={() => {
+                  setPopupFitMode('actual');
+                  setPopupShowBefore(false);
+                  setPopupRender({
+                    imageUrl: renderedUrl,
+                    beforeUrl: use3dCapture && capturedShot ? capturedShot.beautyDataUrl : beforeUrl,
+                    width: activeImageRes.width,
+                    height: activeImageRes.height,
+                    providerLabel: aiEngine.toUpperCase(),
+                    lightingLabel: selectedLighting,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded border border-[#DED7C8] bg-white/95 px-3 py-2 text-[10.5px] font-semibold tracking-wider text-[#1C1B18] shadow-md hover:border-[#8C7758] hover:text-[#8C7758]"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span>POPUP ({activeImageRes.id})</span>
+              </button>
+              <button
                 onClick={handleDownloadRender}
                 className="inline-flex items-center gap-1.5 rounded bg-[#1C1B18] px-3.5 py-2 text-[10.5px] font-semibold tracking-wider text-white shadow-md hover:bg-[#8C7758]"
               >
@@ -766,6 +814,108 @@ export const RenderStudioSection: React.FC<Props> = ({
           </>
         )}
       </div>
+
+      {/* Auto-Opening Full-Size AI Render Lightbox Window (displays at exact chosen render dimensions!) */}
+      {popupRender &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] flex flex-col bg-black/88 backdrop-blur-md"
+            onClick={() => setPopupRender(null)}
+          >
+            {/* Top Bar */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 bg-[#121210]/95 px-5 py-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2.5">
+                <Sparkles className="h-4 w-4 text-[#C7AD84]" />
+                <span className="text-xs font-semibold tracking-[0.14em] uppercase">
+                  AI Render Output · {popupRender.width} × {popupRender.height}
+                </span>
+                <span className="rounded-full border border-[#C7AD84]/50 bg-[#C7AD84]/15 px-2.5 py-0.5 font-mono-tech text-[10px] text-[#F5EAD6]">
+                  {popupRender.providerLabel}
+                </span>
+                <span className="hidden text-[11px] text-white/60 sm:inline">
+                  {popupRender.lightingLabel}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPopupFitMode((m) => (m === 'actual' ? 'fit' : 'actual'))}
+                  className="rounded border border-white/25 bg-white/10 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-white/20"
+                >
+                  {popupFitMode === 'actual'
+                    ? `1:1 EXACT SIZE (${popupRender.width}×${popupRender.height})`
+                    : 'FIT TO SCREEN'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPopupShowBefore((v) => !v)}
+                  className={`rounded border px-3 py-1.5 text-[10.5px] font-semibold tracking-wider transition ${
+                    popupShowBefore
+                      ? 'border-[#C7AD84] bg-[#8C7758] text-white'
+                      : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  {popupShowBefore ? 'SHOWING 3D SNAPSHOT' : 'COMPARE 3D'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadRender}
+                  className="inline-flex items-center gap-1.5 rounded bg-[#8C7758] px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-[#756247]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>DOWNLOAD</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPopupRender(null)}
+                  className="inline-flex items-center gap-1 rounded border border-white/30 bg-white/15 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-white hover:bg-red-500/80"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>CLOSE</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Image Canvas (exact chosen pixel size with smooth scrolling, or Fit to Screen) */}
+            <div
+              className="flex flex-1 overflow-auto p-6"
+              onClick={() => setPopupRender(null)}
+            >
+              <div
+                className="relative m-auto shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <img
+                  src={popupShowBefore ? popupRender.beforeUrl : popupRender.imageUrl}
+                  alt="Generated Photorealistic AI Render"
+                  style={
+                    popupFitMode === 'actual'
+                      ? {
+                          width: `${popupRender.width}px`,
+                          height: `${popupRender.height}px`,
+                          maxWidth: 'none',
+                          maxHeight: 'none',
+                          objectFit: 'cover',
+                        }
+                      : {
+                          maxWidth: '92vw',
+                          maxHeight: '82vh',
+                          width: 'auto',
+                          height: 'auto',
+                          objectFit: 'contain',
+                        }
+                  }
+                  className="block rounded-lg border border-white/20 bg-[#15181F]"
+                />
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 };
