@@ -1,5 +1,5 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Menu, Upload, Volume2, VolumeX, X } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Maximize2, Menu, Minimize2, Upload, Volume2, VolumeX, X } from 'lucide-react';
 import { COURTYARD_VILLA_MANIFEST } from './data/courtyardVillaManifest';
 import { ambientAudio } from './services/ambientAudioEngine';
 import { OverviewSection } from './components/OverviewSection';
@@ -49,8 +49,46 @@ export function App() {
   const [savedCameraShots, setSavedCameraShots] = useState<Captured3DCameraShot[]>([]);
   const [autoRenderNonce, setAutoRenderNonce] = useState(0);
   const [ambientOn, setAmbientOn] = useState(() => ambientAudio.getState().enabled);
+  const [isFullscreen, setIsFullscreen] = useState(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
+  );
 
   useEffect(() => ambientAudio.subscribe((st) => setAmbientOn(st.enabled)), []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key.toLowerCase() !== 'f') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      toggleFullscreen();
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [toggleFullscreen]);
 
   // Background idle pre-warming: silently fetches Three.js chunks + compact 3.5MB 3D textures/HDRI after Overview paints!
   useEffect(() => {
@@ -210,6 +248,20 @@ export function App() {
 
           {/* Right: Global Ambient Audio + Load Desktop Export + Book Private Viewing CTA */}
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="web-fullscreen-toggle-btn"
+              onClick={toggleFullscreen}
+              title="Toggle Fullscreen (Shortcut: F)"
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-2 text-[10px] font-semibold tracking-[0.14em] transition ${
+                isFullscreen
+                  ? 'border-[#8C7758] bg-[#8C7758]/15 text-[#1C1B18]'
+                  : 'border-[#DED7C8] bg-white text-[#5A554B] hover:border-[#8C7758]'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5 text-[#8C7758]" /> : <Maximize2 className="h-3.5 w-3.5 text-[#8C7758]" />}
+              <span className="hidden sm:inline">{isFullscreen ? 'EXIT FULL' : 'FULLSCREEN'}</span>
+            </button>
             <button
               type="button"
               data-testid="web-global-ambient-audio-btn"
