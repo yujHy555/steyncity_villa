@@ -446,7 +446,7 @@ export const RenderStudioSection: React.FC<Props> = ({
             >
               <option value="nano-banana">Nano Banana (Gemini 2.5 Flash Image)</option>
               <option value="nano-banana-pro">Nano Banana Pro (Gemini 3 Pro Image)</option>
-              <option value="fal">Fal.ai FLUX.1 Kontext Pro (Photoreal)</option>
+              <option value="fal">Fal.ai FLUX.1 Kontext Max (Photoreal)</option>
               <option value="auto">Auto Best Available</option>
             </select>
           </div>

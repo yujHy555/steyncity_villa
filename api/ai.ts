@@ -175,29 +175,35 @@ export async function POST(req: Request): Promise<Response> {
           const falHeaders = { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` };
           const dataUri = `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
 
-          // 2a. Primary: FLUX.1 Kontext Pro — fast (~6s) 1:1 pixel-locked real-world architectural photography!
-          try {
-            const kontextRes = await fetch('https://fal.run/fal-ai/flux-pro/kontext', {
-              method: 'POST',
-              headers: falHeaders,
-              body: JSON.stringify({
-                prompt: body.prompt,
-                image_url: dataUri,
-                guidance_scale: 4.5,
-                output_format: 'jpeg',
-              }),
-            });
-            if (kontextRes.ok) {
-              const data = (await kontextRes.json()) as { images?: { url: string }[] };
-              if (data.images?.[0]?.url) {
-                return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
+          // 2a. Primary: FLUX.1 Kontext MAX — flagship highest-fidelity 1:1 pixel-locked DSLR architectural photography!
+          const validRatios = new Set(['21:9', '16:9', '4:3', '3:2', '1:1', '2:3', '3:4', '9:16', '9:21']);
+          const aspectRatio = body.aspectRatio && validRatios.has(body.aspectRatio) ? body.aspectRatio : undefined;
+          for (const falModel of ['fal-ai/flux-pro/kontext/max', 'fal-ai/flux-pro/kontext']) {
+            try {
+              const kontextRes = await fetch(`https://fal.run/${falModel}`, {
+                method: 'POST',
+                headers: falHeaders,
+                body: JSON.stringify({
+                  prompt: body.prompt,
+                  image_url: dataUri,
+                  guidance_scale: 3.8,
+                  output_format: 'png',
+                  ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+                }),
+              });
+              if (kontextRes.ok) {
+                const data = (await kontextRes.json()) as { images?: { url: string }[] };
+                if (data.images?.[0]?.url) {
+                  return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
+                }
+              } else {
+                const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 180);
+                reasons.push(redactSecret(`${falModel} HTTP ${kontextRes.status}${errTxt ? ` (${errTxt})` : ''}`, falKey));
+                if (kontextRes.status === 401 || kontextRes.status === 402 || kontextRes.status === 403) break;
               }
-            } else {
-              const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 180);
-              reasons.push(redactSecret(`Fal Kontext Pro HTTP ${kontextRes.status}${errTxt ? ` (${errTxt})` : ''}`, falKey));
+            } catch (e) {
+              reasons.push(redactSecret(`${falModel} error: ${e instanceof Error ? e.message : String(e)}`, falKey));
             }
-          } catch (e) {
-            reasons.push(redactSecret(`Fal Kontext Pro error: ${e instanceof Error ? e.message : String(e)}`, falKey));
           }
 
           // 2b. Fallback: FLUX.1 Dev image-to-image (skip if auth/billing failure 401/402/403)

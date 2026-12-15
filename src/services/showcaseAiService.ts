@@ -60,8 +60,34 @@ async function imageUrlToBase64(url: string): Promise<{ base64: string; mimeType
   return { mimeType: m?.[1] ?? 'image/jpeg', base64: m?.[2] ?? '' };
 }
 
-async function toFullColorSnapBase64(url: string, maxSide = 1280): Promise<{ base64: string; mimeType: string }> {
-  if (typeof document === 'undefined') return imageUrlToBase64(url);
+async function toFullColorSnapBase64(url: string, maxSide = 1280): Promise<{ base64: string; mimeType: string; aspectRatio: string }> {
+  const nearestAspect = (w: number, h: number): string => {
+    const r = w / Math.max(1, h);
+    const opts: Array<[string, number]> = [
+      ['21:9', 21 / 9],
+      ['16:9', 16 / 9],
+      ['3:2', 3 / 2],
+      ['4:3', 4 / 3],
+      ['1:1', 1],
+      ['3:4', 3 / 4],
+      ['2:3', 2 / 3],
+      ['9:16', 9 / 16],
+    ];
+    let best = '16:9';
+    let bestDiff = Infinity;
+    for (const [label, val] of opts) {
+      const diff = Math.abs(r - val);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = label;
+      }
+    }
+    return best;
+  };
+  if (typeof document === 'undefined') {
+    const raw = await imageUrlToBase64(url);
+    return { ...raw, aspectRatio: '16:9' };
+  }
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -81,10 +107,11 @@ async function toFullColorSnapBase64(url: string, maxSide = 1280): Promise<{ bas
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
     // Compact high-quality JPEG (~200KB vs 4MB PNG) so Vercel serverless body limit (4.5MB) is never hit and uploads are 10x faster!
-    const dataUrl = cv.toDataURL('image/jpeg', 0.9);
-    return { mimeType: 'image/jpeg', base64: dataUrl.split(',')[1] ?? '' };
+    const dataUrl = cv.toDataURL('image/jpeg', 0.92);
+    return { mimeType: 'image/jpeg', base64: dataUrl.split(',')[1] ?? '', aspectRatio: nearestAspect(w, h) };
   } catch {
-    return imageUrlToBase64(url);
+    const raw = await imageUrlToBase64(url);
+    return { ...raw, aspectRatio: '16:9' };
   }
 }
 
@@ -97,18 +124,20 @@ export function buildShowcaseRenderPrompt(
     ? `${req.cameraMeta.focalLengthMm}mm tilt-shift architectural lens, ${req.cameraMeta.aspectRatio} frame, ${req.cameraMeta.cameraHeightM.toFixed(1)}m tripod height`
     : vp.promptHint;
   return [
-    `TRANSFORM THIS 3D VIEWPORT SCREENSHOT OF ${manifest.property.title} INTO AN AUTHENTIC, UNEDITED REAL-WORLD ARCHITECTURAL PHOTOGRAPH SHOT ON A HASSELBLAD X2D 100C / PHASE ONE IQ4 FOR ARCHITECTURAL DIGEST.`,
-    'EXACT CAMERA & GEOMETRY LOCK: Keep the exact camera position, perspective, framing, crop, roofline, cantilevered boxes, wall edges, window/door openings, balconies, swimming pool shape, patio, driveway, road, and object placement 1:1 from the input image. Do not move, rotate, zoom, or add extra buildings or furniture.',
-    'COMPLETE REAL-WORLD PHOTOGRAPHIC TRANSFORMATION (ZERO 3D / ZERO CGI / ZERO WEBGL LOOK): Completely replace every synthetic 3D polygon, flat texture, billboard tree cutout, and ground grid line with breathtaking real-world photography:',
-    '- Architecture & Materials: real poured architectural plaster/concrete with fine micro-grain, subtle natural weathering, soft ambient occlusion in every corner seam; deeply chiseled hand-laid dry-stacked South African sandstone & limestone blocks with crisp physical relief and recessed mortar shadows; rich oiled Western Red Cedar timber soffits and slats with real wood grain and warm bounced light; crystal-clear multi-pane architectural glass with true Fresnel sky/tree reflections and warm glowing interior rooms visible inside; matte powder-coated black steel mullions and frosted glass balustrades.',
-    '- Water & Paving: shimmering real turquoise swimming pool water with wind ripples, bright underwater solar caustics, wet darkened travertine coping stones, and honed large-format travertine pavers with crisp hairline grout joints.',
-    '- Living Landscaping & Sky: replace all 3D/billboard trees, shrubs, and flat green lawn with real living multi-branched Mediterranean olive and Highveld acacia trees with rough bark, thousands of individual translucent sunlit leaves casting dappled shadows, organic dense lawn grass blades with real soil/stone edging, golden Highveld veld tufts outside the boundary walls, and a real photographic sky with natural clouds and soft atmospheric depth haze on the distant wooded hills.',
-    '- Optical Camera Realism: true physical global illumination, soft penumbra sunlight shadows, natural highlight roll-off, subtle optical depth of field, micro-contrast, and fine organic medium-format sensor grain.',
+    `Re-photograph this exact 3D architectural view of ${manifest.property.title} as an authentic, unedited real-world photograph shot on a Hasselblad X2D 100C medium-format camera for Architectural Digest.`,
+    'STRICT 1:1 SCENE & SURFACE FIDELITY: Keep the exact camera angle, framing, perspective, architecture, roofline, cantilevered concrete boxes, windows, balconies, walls, trees, and every foreground ground surface in its exact pixel position and material type. Road stays dark weathered asphalt road, concrete curb and sidewalk stay brushed concrete sidewalk, paver driveway stays honed travertine pavers, lawn stays natural grass lawn, timber garage doors stay timber garage doors, and water appears ONLY where water already exists in the input image. Never invent a pool or backyard elements on a front street view, and never add, move, or remove any structures.',
+    'HYPER-REAL DSLR PHOTOGRAPHY (ZERO 3D / ZERO CGI / ZERO WEBGL LOOK): Completely replace all synthetic 3D shading, flat polygons, and ground grid lines with ultra-crisp real-world photographic micro-detail:',
+    '- Real poured architectural plaster and concrete with subtle trowel grain, natural weathering, and deep soft contact ambient occlusion at every edge and reveal.',
+    '- Hand-laid dry-stacked South African sandstone and limestone masonry with sharp chiseled stone relief, natural color variation, and recessed mortar shadows.',
+    '- Rich oiled Western Red Cedar timber soffits, slats, and doors with genuine wood grain, matte satin sheen, and warm bounced sunlight.',
+    '- Physical multi-pane architectural glazing with true Fresnel sky and foliage reflections and softly lit realistic interior rooms behind the glass; matte black steel frames and frosted balcony balustrades.',
+    '- Authentic real-world landscaping: replace flat 3D foliage with real multi-branched Mediterranean olive and Highveld acacia trees with rough bark and thousands of crisp translucent sunlit leaves casting intricate dappled shadows across walls, grass, and paving; real individual blades of lush kikuyu lawn grass with organic soil borders; textured natural asphalt and brushed concrete where streets/pavements appear; crystalline rippling water with subtle caustics ONLY where water is already present.',
+    '- Natural medium-format optics: true physical sunlight and global illumination, realistic shadow penumbras, crisp high-frequency micro-contrast, natural highlight roll-off, authentic real photographic clouds with soft atmospheric haze on distant wooded hills, and subtle organic camera sensor grain.',
     `Camera: ${camDesc}.`,
     req.stylePreset ? `Editorial Style: ${req.stylePreset}.` : '',
     `Lighting & Atmosphere: ${req.lighting}.`,
-    `Specified Finishes: ${req.materialSummary}.`,
-    req.customPrompt.trim() ? `Additional Art Direction: ${req.customPrompt.trim()}.` : '',
+    `Finishes: ${req.materialSummary}.`,
+    req.customPrompt.trim() ? `Art Direction: ${req.customPrompt.trim()}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -149,6 +178,7 @@ export async function generateShowcaseRender(
           prompt,
           referenceBase64: imgData.base64,
           mimeType: imgData.mimeType,
+          aspectRatio: req.cameraMeta?.aspectRatio || imgData.aspectRatio,
         }),
       });
       const contentType = apiRes.headers.get('content-type') ?? '';
@@ -238,29 +268,33 @@ export async function generateShowcaseRender(
     };
     const dataUri = `data:${imgData.mimeType};base64,${imgData.base64}`;
 
-    // 3a. Primary: FLUX.1 Kontext Pro (fast, 1:1 geometry-locked DSLR architectural photography!)
-    try {
-      const kontextRes = await fetch('/api/fal-sync/fal-ai/flux-pro/kontext', {
-        method: 'POST',
-        headers: falHeaders,
-        body: JSON.stringify({
-          prompt,
-          image_url: dataUri,
-          guidance_scale: 4.5,
-          output_format: 'jpeg',
-        }),
-      });
-      if (kontextRes.ok) {
-        const data = (await kontextRes.json()) as { images?: { url: string }[] };
-        if (data.images?.[0]?.url) {
-          return { imageUrl: data.images[0].url, providerUsed: 'fal', prompt };
+    // 3a. Primary: FLUX.1 Kontext MAX (flagship highest-fidelity 1:1 geometry-locked DSLR architectural photography!)
+    for (const falModel of ['fal-ai/flux-pro/kontext/max', 'fal-ai/flux-pro/kontext']) {
+      try {
+        const kontextRes = await fetch(`/api/fal-sync/${falModel}`, {
+          method: 'POST',
+          headers: falHeaders,
+          body: JSON.stringify({
+            prompt,
+            image_url: dataUri,
+            guidance_scale: 3.8,
+            output_format: 'png',
+            aspect_ratio: req.cameraMeta?.aspectRatio || imgData.aspectRatio,
+          }),
+        });
+        if (kontextRes.ok) {
+          const data = (await kontextRes.json()) as { images?: { url: string }[] };
+          if (data.images?.[0]?.url) {
+            return { imageUrl: data.images[0].url, providerUsed: 'fal', prompt };
+          }
+        } else {
+          const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 160);
+          falFailureNote = `Fal.ai (${falModel}) returned HTTP ${kontextRes.status}${kontextRes.status === 401 ? ' (invalid Fal API key)' : errTxt ? ` (${errTxt})` : ''}.`;
+          if (kontextRes.status === 401 || kontextRes.status === 402 || kontextRes.status === 403) break;
         }
-      } else {
-        const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 160);
-        falFailureNote = `Fal.ai returned HTTP ${kontextRes.status}${kontextRes.status === 401 ? ' (invalid Fal API key — Fal keys use key_id:key_secret format)' : errTxt ? ` (${errTxt})` : ''}.`;
+      } catch (e) {
+        falFailureNote = `Fal.ai network error: ${e instanceof Error ? e.message : String(e)}`;
       }
-    } catch (e) {
-      falFailureNote = `Fal.ai network error: ${e instanceof Error ? e.message : String(e)}`;
     }
 
     // 3b. Fallback to Flux Dev image-to-image (only if not an auth/billing failure)
