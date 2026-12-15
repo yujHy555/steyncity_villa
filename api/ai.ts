@@ -140,71 +140,65 @@ export async function POST(req: Request): Promise<Response> {
         reasons.push('GEMINI_API_KEY is not set in Vercel Environment Variables');
       }
 
-      // 2. Fal.ai Flux Photoreal ControlNet / High-Resynthesis
+      // 2. Fal.ai FLUX.1 Kontext Pro (1:1 Geometry-Locked Photoreal Architectural Re-Photography) + Flux Dev fallback
       const wantsFal = provider === 'fal' || provider === 'auto';
       if (wantsFal && falKey && body.referenceBase64) {
         const falHeaders = { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` };
-        const negativePrompt =
-          '3D render, CGI, SketchUp, Blender, Three.js, Unreal Engine, architectural scale model, plastic, low-poly trees, flat walls, fake grass, grid lines, cartoon, illustration';
+        const dataUri = `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
 
-        if (body.normalBase64) {
-          try {
-            const cnRes = await fetch('https://fal.run/fal-ai/flux-general', {
-              method: 'POST',
-              headers: falHeaders,
-              body: JSON.stringify({
-                prompt: body.prompt,
-                negative_prompt: negativePrompt,
-                image_url: `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`,
-                strength: 0.85,
-                guidance_scale: 4.0,
-                num_inference_steps: 30,
-                controlnets: [
-                  {
-                    path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro',
-                    control_image_url: `data:${body.normalMimeType || 'image/jpeg'};base64,${body.normalBase64}`,
-                    conditioning_scale: 0.62,
-                  },
-                ],
-              }),
-            });
-            if (cnRes.ok) {
-              const data = (await cnRes.json()) as { images?: { url: string }[] };
-              if (data.images?.[0]?.url) {
-                return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
-              }
-            } else {
-              const errTxt = (await cnRes.text().catch(() => '')).slice(0, 160);
-              reasons.push(`Fal Flux-General HTTP ${cnRes.status}${errTxt ? ` (${errTxt})` : ''}`);
-            }
-          } catch (e) {
-            reasons.push(`Fal Flux-General error: ${e instanceof Error ? e.message : String(e)}`);
-          }
-        }
-
+        // 2a. Primary: FLUX.1 Kontext Pro — purpose-built for fast (~6s) 1:1 pixel-locked photographic re-rendering!
         try {
-          const falRes = await fetch('https://fal.run/fal-ai/flux/dev/image-to-image', {
+          const kontextRes = await fetch('https://fal.run/fal-ai/flux-pro/kontext', {
             method: 'POST',
             headers: falHeaders,
             body: JSON.stringify({
-              image_url: `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`,
               prompt: body.prompt,
-              strength: 0.8,
-              guidance_scale: 4.0,
-              num_inference_steps: 30,
+              image_url: dataUri,
+              guidance_scale: 3.5,
+              output_format: 'jpeg',
             }),
           });
-          if (falRes.ok) {
-            const data = (await falRes.json()) as { images?: { url: string }[] };
+          if (kontextRes.ok) {
+            const data = (await kontextRes.json()) as { images?: { url: string }[] };
             if (data.images?.[0]?.url) {
               return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
             }
           } else {
-            const errTxt = (await falRes.text().catch(() => '')).slice(0, 160);
-            reasons.push(`Fal Flux-Dev HTTP ${falRes.status}${errTxt ? ` (${errTxt})` : ''}`);
+            const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 180);
+            reasons.push(`Fal Kontext Pro HTTP ${kontextRes.status}${errTxt ? ` (${errTxt})` : ''}`);
           }
         } catch (e) {
-          reasons.push(`Fal Flux-Dev error: ${e instanceof Error ? e.message : String(e)}`);
+          reasons.push(`Fal Kontext Pro error: ${e instanceof Error ? e.message : String(e)}`);
+        }
+
+        // 2b. Fallback: FLUX.1 Dev image-to-image (skip if auth/billing failure 401/402/403)
+        const isAuthOrBillingErr = reasons.some((r) => /HTTP (401|402|403)/.test(r));
+        if (!isAuthOrBillingErr) {
+          try {
+            const falRes = await fetch('https://fal.run/fal-ai/flux/dev/image-to-image', {
+              method: 'POST',
+              headers: falHeaders,
+              body: JSON.stringify({
+                image_url: dataUri,
+                prompt: body.prompt,
+                strength: 0.72,
+                guidance_scale: 3.5,
+                num_inference_steps: 28,
+                output_format: 'jpeg',
+              }),
+            });
+            if (falRes.ok) {
+              const data = (await falRes.json()) as { images?: { url: string }[] };
+              if (data.images?.[0]?.url) {
+                return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
+              }
+            } else {
+              const errTxt = (await falRes.text().catch(() => '')).slice(0, 180);
+              reasons.push(`Fal Flux-Dev HTTP ${falRes.status}${errTxt ? ` (${errTxt})` : ''}`);
+            }
+          } catch (e) {
+            reasons.push(`Fal Flux-Dev error: ${e instanceof Error ? e.message : String(e)}`);
+          }
         }
       } else if (provider === 'fal' && !falKey) {
         reasons.push('FAL_KEY is not set in Vercel Environment Variables');

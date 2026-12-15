@@ -96,7 +96,7 @@ export function buildShowcaseRenderPrompt(
   const camDesc = req.cameraMeta
     ? `EXACT 1:1 pixel-aligned camera match (${req.cameraMeta.focalLengthMm}mm lens, ${req.cameraMeta.aspectRatio} frame, ${req.cameraMeta.cameraHeightM.toFixed(1)}m height)`
     : vp.promptHint;
-  const hasNormal = Boolean(req.normalImageUrl);
+  const hasNormal = Boolean(req.normalImageUrl) && req.provider !== 'fal';
   return [
     `STRICT 1:1 PIXEL-LOCKED PHOTOGRAPHIC RE-RENDER OF ${manifest.property.title}.`,
     hasNormal
@@ -229,66 +229,54 @@ export async function generateShowcaseRender(
     }
   }
 
-  // 3. Fal.ai Flux Photoreal ControlNet / High-Resynthesis Render
+  // 3. Fal.ai FLUX.1 Kontext Pro (Photoreal 1:1 Re-Photography) + Flux Dev fallback
   let falFailureNote: string | null = null;
   if ((req.provider === 'fal' || req.provider === 'auto') && req.falKey?.trim()) {
-    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl);
-    const normalData = req.normalImageUrl ? await toFullColorSnapBase64(req.normalImageUrl) : null;
+    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1280);
     const falHeaders = {
       'Content-Type': 'application/json',
       Authorization: `Key ${req.falKey.trim()}`,
     };
-    const negativePrompt =
-      '3D render, CGI, SketchUp, Blender, Three.js, Unreal Engine, architectural scale model, plastic, low-poly trees, flat walls, fake grass, grid lines, cartoon, illustration';
+    const dataUri = `data:${imgData.mimeType};base64,${imgData.base64}`;
 
-    // 3a. Try Flux-General + Normal ControlNet (high strength 0.85 for genuine photography)
-    if (normalData) {
-      try {
-        const cnRes = await fetch('/api/fal-sync/fal-ai/flux-general', {
-          method: 'POST',
-          headers: falHeaders,
-          body: JSON.stringify({
-            prompt,
-            negative_prompt: negativePrompt,
-            image_url: `data:${imgData.mimeType};base64,${imgData.base64}`,
-            strength: 0.85,
-            guidance_scale: 4.0,
-            num_inference_steps: 30,
-            controlnets: [
-              {
-                path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro',
-                control_image_url: `data:${normalData.mimeType};base64,${normalData.base64}`,
-                conditioning_scale: 0.62,
-              },
-            ],
-          }),
-        });
-        if (cnRes.ok) {
-          const data = (await cnRes.json()) as { images?: { url: string }[] };
-          if (data.images?.[0]?.url) {
-            return { imageUrl: data.images[0].url, providerUsed: 'fal', prompt };
-          }
-        } else {
-          const errTxt = (await cnRes.text().catch(() => '')).slice(0, 140);
-          falFailureNote = `Fal.ai returned HTTP ${cnRes.status}${cnRes.status === 401 ? ' (invalid Fal API key — Fal keys use key_id:key_secret format)' : errTxt ? ` (${errTxt})` : ''}.`;
+    // 3a. Primary: FLUX.1 Kontext Pro (fast, 1:1 geometry-locked DSLR architectural photography!)
+    try {
+      const kontextRes = await fetch('/api/fal-sync/fal-ai/flux-pro/kontext', {
+        method: 'POST',
+        headers: falHeaders,
+        body: JSON.stringify({
+          prompt,
+          image_url: dataUri,
+          guidance_scale: 3.5,
+          output_format: 'jpeg',
+        }),
+      });
+      if (kontextRes.ok) {
+        const data = (await kontextRes.json()) as { images?: { url: string }[] };
+        if (data.images?.[0]?.url) {
+          return { imageUrl: data.images[0].url, providerUsed: 'fal', prompt };
         }
-      } catch (e) {
-        falFailureNote = `Fal.ai network error: ${e instanceof Error ? e.message : String(e)}`;
+      } else {
+        const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 160);
+        falFailureNote = `Fal.ai returned HTTP ${kontextRes.status}${kontextRes.status === 401 ? ' (invalid Fal API key — Fal keys use key_id:key_secret format)' : errTxt ? ` (${errTxt})` : ''}.`;
       }
+    } catch (e) {
+      falFailureNote = `Fal.ai network error: ${e instanceof Error ? e.message : String(e)}`;
     }
 
-    // 3b. Fallback to Flux Dev high-resynthesis image-to-image (only if not an auth failure)
-    if (!falFailureNote || !falFailureNote.includes('HTTP 401')) {
+    // 3b. Fallback to Flux Dev image-to-image (only if not an auth/billing failure)
+    if (!falFailureNote || !/HTTP (401|402|403)/.test(falFailureNote)) {
       try {
         const res = await fetch('/api/fal-sync/fal-ai/flux/dev/image-to-image', {
           method: 'POST',
           headers: falHeaders,
           body: JSON.stringify({
-            image_url: `data:${imgData.mimeType};base64,${imgData.base64}`,
+            image_url: dataUri,
             prompt,
-            strength: 0.8,
-            guidance_scale: 4.0,
-            num_inference_steps: 30,
+            strength: 0.72,
+            guidance_scale: 3.5,
+            num_inference_steps: 28,
+            output_format: 'jpeg',
           }),
         });
         if (res.ok) {
@@ -297,14 +285,14 @@ export async function generateShowcaseRender(
             return { imageUrl: data.images[0].url, providerUsed: 'fal', prompt };
           }
         } else {
-          const errTxt = (await res.text().catch(() => '')).slice(0, 140);
+          const errTxt = (await res.text().catch(() => '')).slice(0, 160);
           falFailureNote = `Fal.ai returned HTTP ${res.status}${res.status === 401 ? ' (invalid Fal API key — Fal keys use key_id:key_secret format)' : errTxt ? ` (${errTxt})` : ''}.`;
         }
       } catch (e) {
         falFailureNote = `Fal.ai network error: ${e instanceof Error ? e.message : String(e)}`;
       }
     }
-  } else if (req.provider === 'fal') {
+  } else if (req.provider === 'fal' && !proxyFailureNote) {
     falFailureNote = 'No Fal.ai API key configured in Key Settings (key_id:key_secret).';
   }
 
