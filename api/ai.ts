@@ -6,6 +6,17 @@ function getServerEnv(): ServerEnv {
   return (globalThis as { process?: { env?: ServerEnv } }).process?.env ?? {};
 }
 
+function cleanKey(raw: string | undefined): string {
+  return (raw ?? '').replace(/[\r\n\s]+/g, '').trim();
+}
+
+function redactSecret(msg: string, secret: string): string {
+  if (!secret || secret.length < 6) return msg;
+  let out = msg.split(secret).join('[REDACTED]');
+  out = out.replace(/Key\s+[^\s"']+/gi, 'Key [REDACTED]');
+  return out;
+}
+
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -15,15 +26,20 @@ function jsonResponse(payload: unknown, status = 200): Response {
 
 export async function GET(): Promise<Response> {
   const env = getServerEnv();
-  const geminiConfigured = Boolean(env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.GOOGLE_API_KEY);
-  const falConfigured = Boolean(env.FAL_KEY || env.FAL_API_KEY || env.VITE_FAL_API_KEY);
-  return jsonResponse({ ok: true, geminiConfigured, falConfigured });
+  const geminiKey = cleanKey(env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.GOOGLE_API_KEY);
+  const falKey = cleanKey(env.FAL_KEY || env.FAL_API_KEY || env.VITE_FAL_API_KEY);
+  return jsonResponse({
+    ok: true,
+    geminiConfigured: Boolean(geminiKey),
+    falConfigured: Boolean(falKey),
+    falKeyFormatValid: Boolean(falKey && falKey.includes(':')),
+  });
 }
 
 export async function POST(req: Request): Promise<Response> {
   const env = getServerEnv();
-  const geminiKey = (env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.GOOGLE_API_KEY || '').trim();
-  const falKey = (env.FAL_KEY || env.FAL_API_KEY || env.VITE_FAL_API_KEY || '').trim();
+  const geminiKey = cleanKey(env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || env.GOOGLE_API_KEY);
+  const falKey = cleanKey(env.FAL_KEY || env.FAL_API_KEY || env.VITE_FAL_API_KEY);
 
   try {
     const body = (await req.json()) as {
@@ -32,8 +48,6 @@ export async function POST(req: Request): Promise<Response> {
       prompt?: string;
       referenceBase64?: string;
       mimeType?: string;
-      normalBase64?: string;
-      normalMimeType?: string;
       aspectRatio?: string;
     };
 
@@ -45,6 +59,12 @@ export async function POST(req: Request): Promise<Response> {
         return jsonResponse({
           fallback: true,
           reason: 'Server FAL_KEY is not configured in Vercel Environment Variables (or enter your Fal.ai key in the Key icon).',
+        });
+      }
+      if (!falKey.includes(':')) {
+        return jsonResponse({
+          fallback: true,
+          reason: 'Vercel FAL_KEY has an invalid format — Fal.ai keys must be a single-line key_id:key_secret copied from fal.ai/dashboard/keys.',
         });
       }
       if (!body.prompt || !body.referenceBase64) {
@@ -67,7 +87,10 @@ export async function POST(req: Request): Promise<Response> {
         }
       }
       const errTxt = (await res.text().catch(() => '')).slice(0, 180);
-      return jsonResponse({ fallback: true, reason: `Fal.ai video returned HTTP ${res.status}${errTxt ? `: ${errTxt}` : ''}` });
+      return jsonResponse({
+        fallback: true,
+        reason: redactSecret(`Fal.ai video returned HTTP ${res.status}${errTxt ? `: ${errTxt}` : ''}`, falKey),
+      });
     }
 
     if (body.action === 'render-image' && body.prompt) {
@@ -77,7 +100,7 @@ export async function POST(req: Request): Promise<Response> {
         provider === 'gemini' ||
         provider === 'auto';
 
-      // 1. Google Gemini Native Image Generation (Nano Banana 2.5 / Nano Banana 3 Pro)
+      // 1. Google Gemini Native Image Generation (Nano Banana 2.5 / Nano Banana 3 Pro — single crisp color plate, higher photographic synthesis freedom!)
       if (wantsGemini && geminiKey) {
         const modelOrder =
           provider === 'nano-banana-pro'
@@ -87,9 +110,6 @@ export async function POST(req: Request): Promise<Response> {
         const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
         if (body.referenceBase64) {
           parts.push({ inlineData: { mimeType: body.mimeType || 'image/jpeg', data: body.referenceBase64 } });
-        }
-        if (body.normalBase64) {
-          parts.push({ inlineData: { mimeType: body.normalMimeType || 'image/jpeg', data: body.normalBase64 } });
         }
         parts.push({ text: body.prompt });
 
@@ -102,7 +122,7 @@ export async function POST(req: Request): Promise<Response> {
                 headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
                 body: JSON.stringify({
                   contents: [{ parts }],
-                  generationConfig: { responseModalities: ['IMAGE', 'TEXT'], temperature: 0.32 },
+                  generationConfig: { responseModalities: ['IMAGE', 'TEXT'], temperature: 0.58 },
                 }),
               },
             );
@@ -130,10 +150,10 @@ export async function POST(req: Request): Promise<Response> {
               reasons.push(`${model} returned no image data`);
             } else {
               const errTxt = (await res.text().catch(() => '')).slice(0, 180);
-              reasons.push(`${model} HTTP ${res.status}${errTxt ? ` (${errTxt})` : ''}`);
+              reasons.push(redactSecret(`${model} HTTP ${res.status}${errTxt ? ` (${errTxt})` : ''}`, geminiKey));
             }
           } catch (e) {
-            reasons.push(`${model} error: ${e instanceof Error ? e.message : String(e)}`);
+            reasons.push(redactSecret(`${model} error: ${e instanceof Error ? e.message : String(e)}`, geminiKey));
           }
         }
       } else if (wantsGemini && !geminiKey) {
@@ -143,61 +163,67 @@ export async function POST(req: Request): Promise<Response> {
       // 2. Fal.ai FLUX.1 Kontext Pro (1:1 Geometry-Locked Photoreal Architectural Re-Photography) + Flux Dev fallback
       const wantsFal = provider === 'fal' || provider === 'auto';
       if (wantsFal && falKey && body.referenceBase64) {
-        const falHeaders = { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` };
-        const dataUri = `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
+        if (!falKey.includes(':')) {
+          reasons.push(
+            'Vercel FAL_KEY has an invalid format — paste a single-line key_id:key_secret from fal.ai/dashboard/keys into Vercel Settings → Environment Variables and redeploy',
+          );
+        } else {
+          const falHeaders = { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` };
+          const dataUri = `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
 
-        // 2a. Primary: FLUX.1 Kontext Pro — purpose-built for fast (~6s) 1:1 pixel-locked photographic re-rendering!
-        try {
-          const kontextRes = await fetch('https://fal.run/fal-ai/flux-pro/kontext', {
-            method: 'POST',
-            headers: falHeaders,
-            body: JSON.stringify({
-              prompt: body.prompt,
-              image_url: dataUri,
-              guidance_scale: 3.5,
-              output_format: 'jpeg',
-            }),
-          });
-          if (kontextRes.ok) {
-            const data = (await kontextRes.json()) as { images?: { url: string }[] };
-            if (data.images?.[0]?.url) {
-              return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
-            }
-          } else {
-            const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 180);
-            reasons.push(`Fal Kontext Pro HTTP ${kontextRes.status}${errTxt ? ` (${errTxt})` : ''}`);
-          }
-        } catch (e) {
-          reasons.push(`Fal Kontext Pro error: ${e instanceof Error ? e.message : String(e)}`);
-        }
-
-        // 2b. Fallback: FLUX.1 Dev image-to-image (skip if auth/billing failure 401/402/403)
-        const isAuthOrBillingErr = reasons.some((r) => /HTTP (401|402|403)/.test(r));
-        if (!isAuthOrBillingErr) {
+          // 2a. Primary: FLUX.1 Kontext Pro — fast (~6s) 1:1 pixel-locked real-world architectural photography!
           try {
-            const falRes = await fetch('https://fal.run/fal-ai/flux/dev/image-to-image', {
+            const kontextRes = await fetch('https://fal.run/fal-ai/flux-pro/kontext', {
               method: 'POST',
               headers: falHeaders,
               body: JSON.stringify({
-                image_url: dataUri,
                 prompt: body.prompt,
-                strength: 0.72,
-                guidance_scale: 3.5,
-                num_inference_steps: 28,
+                image_url: dataUri,
+                guidance_scale: 4.5,
                 output_format: 'jpeg',
               }),
             });
-            if (falRes.ok) {
-              const data = (await falRes.json()) as { images?: { url: string }[] };
+            if (kontextRes.ok) {
+              const data = (await kontextRes.json()) as { images?: { url: string }[] };
               if (data.images?.[0]?.url) {
                 return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
               }
             } else {
-              const errTxt = (await falRes.text().catch(() => '')).slice(0, 180);
-              reasons.push(`Fal Flux-Dev HTTP ${falRes.status}${errTxt ? ` (${errTxt})` : ''}`);
+              const errTxt = (await kontextRes.text().catch(() => '')).slice(0, 180);
+              reasons.push(redactSecret(`Fal Kontext Pro HTTP ${kontextRes.status}${errTxt ? ` (${errTxt})` : ''}`, falKey));
             }
           } catch (e) {
-            reasons.push(`Fal Flux-Dev error: ${e instanceof Error ? e.message : String(e)}`);
+            reasons.push(redactSecret(`Fal Kontext Pro error: ${e instanceof Error ? e.message : String(e)}`, falKey));
+          }
+
+          // 2b. Fallback: FLUX.1 Dev image-to-image (skip if auth/billing failure 401/402/403)
+          const isAuthOrBillingErr = reasons.some((r) => /HTTP (401|402|403)/.test(r));
+          if (!isAuthOrBillingErr) {
+            try {
+              const falRes = await fetch('https://fal.run/fal-ai/flux/dev/image-to-image', {
+                method: 'POST',
+                headers: falHeaders,
+                body: JSON.stringify({
+                  image_url: dataUri,
+                  prompt: body.prompt,
+                  strength: 0.68,
+                  guidance_scale: 3.8,
+                  num_inference_steps: 28,
+                  output_format: 'jpeg',
+                }),
+              });
+              if (falRes.ok) {
+                const data = (await falRes.json()) as { images?: { url: string }[] };
+                if (data.images?.[0]?.url) {
+                  return jsonResponse({ imageUrl: data.images[0].url, providerUsed: 'fal' });
+                }
+              } else {
+                const errTxt = (await falRes.text().catch(() => '')).slice(0, 180);
+                reasons.push(redactSecret(`Fal Flux-Dev HTTP ${falRes.status}${errTxt ? ` (${errTxt})` : ''}`, falKey));
+              }
+            } catch (e) {
+              reasons.push(redactSecret(`Fal Flux-Dev error: ${e instanceof Error ? e.message : String(e)}`, falKey));
+            }
           }
         }
       } else if (provider === 'fal' && !falKey) {

@@ -94,22 +94,21 @@ export function buildShowcaseRenderPrompt(
 ): string {
   const vp = manifest.renderStudio.viewpoints.find((v) => v.id === req.viewpointId) ?? manifest.renderStudio.viewpoints[0];
   const camDesc = req.cameraMeta
-    ? `EXACT 1:1 pixel-aligned camera match (${req.cameraMeta.focalLengthMm}mm lens, ${req.cameraMeta.aspectRatio} frame, ${req.cameraMeta.cameraHeightM.toFixed(1)}m height)`
+    ? `${req.cameraMeta.focalLengthMm}mm tilt-shift architectural lens, ${req.cameraMeta.aspectRatio} frame, ${req.cameraMeta.cameraHeightM.toFixed(1)}m tripod height`
     : vp.promptHint;
-  const hasNormal = Boolean(req.normalImageUrl) && req.provider !== 'fal';
   return [
-    `STRICT 1:1 PIXEL-LOCKED PHOTOGRAPHIC RE-RENDER OF ${manifest.property.title}.`,
-    hasNormal
-      ? 'INPUT IMAGES: Image 1 is the EXACT 3D viewport camera snapshot to re-photograph in place. Image 2 is its EXACT 3D surface normal geometry map locking every edge, wall, window, shrub, and crop 1:1.'
-      : 'INPUT IMAGE: The attached image is the EXACT 3D viewport camera snapshot to re-photograph in place.',
-    'ABSOLUTE FRAMING & SEMANTIC PIXEL LOCK (EDIT-IN-PLACE PHOTOGRAPHIC RELIGHTING ONLY): Treat Image 1 as an immutable real-world camera plate whose layout, camera position, zoom, crop, focal length, and objects CANNOT change. Every surface and region MUST keep its exact original semantic class at its exact pixel location: asphalt road with lane markings stays asphalt road, concrete curb stays curb, front grass lawn stays grass lawn, concrete driveway stays concrete driveway, wooden garage doors stay garage doors, exterior walls stay walls, stone cladding stays stone cladding, glass windows stay glass windows, timber soffits stay timber soffits, trees stay trees, and shrubs stay shrubs. Keep all foreground ground surfaces exactly as shown in Image 1 — do not replace roads, driveways, or lawns with any other structures or objects, and do not add any new foreground objects or furniture not already visible at that exact pixel location in Image 1. Remove any faint white 1m ground grid lines.',
-    'CONDITIONAL BACKGROUND RULE: ONLY where empty distant horizon or bare sky/hillside is actually visible in Image 1, seamlessly populate that far background beyond the property boundary with lush distant estate tree lines, wooded rolling hills, and authentic photographic clouds with soft atmospheric haze. If Image 1 is a tight close-up without distant horizon, keep that exact tight close-up framing.',
-    'CANDID REAL-WORLD PHOTOGRAPHY ONLY (ZERO CGI / ZERO 3D RENDER LOOK): Completely replace all WebGL/3D shading on the visible surfaces so the output is 100% indistinguishable from an unedited Architectural Digest photograph shot on a Hasselblad X2D 100C / Leica SL3 — rich natural global illumination, soft real contact ambient occlusion, subtle natural weathering and micro-imperfections on concrete/plaster and asphalt, tactile hand-laid dry-stacked limestone & sandstone with deep mortar crevices where stone appears, warm oiled cedar grain where timber appears, crisp physical Fresnel glass reflections where glass appears, organic tufted grass blades and translucent sunlit botanical leaves where foliage appears, natural exposure roll-off, subtle optical lens depth, and fine organic camera sensor grain.',
+    `TRANSFORM THIS 3D VIEWPORT SCREENSHOT OF ${manifest.property.title} INTO AN AUTHENTIC, UNEDITED REAL-WORLD ARCHITECTURAL PHOTOGRAPH SHOT ON A HASSELBLAD X2D 100C / PHASE ONE IQ4 FOR ARCHITECTURAL DIGEST.`,
+    'EXACT CAMERA & GEOMETRY LOCK: Keep the exact camera position, perspective, framing, crop, roofline, cantilevered boxes, wall edges, window/door openings, balconies, swimming pool shape, patio, driveway, road, and object placement 1:1 from the input image. Do not move, rotate, zoom, or add extra buildings or furniture.',
+    'COMPLETE REAL-WORLD PHOTOGRAPHIC TRANSFORMATION (ZERO 3D / ZERO CGI / ZERO WEBGL LOOK): Completely replace every synthetic 3D polygon, flat texture, billboard tree cutout, and ground grid line with breathtaking real-world photography:',
+    '- Architecture & Materials: real poured architectural plaster/concrete with fine micro-grain, subtle natural weathering, soft ambient occlusion in every corner seam; deeply chiseled hand-laid dry-stacked South African sandstone & limestone blocks with crisp physical relief and recessed mortar shadows; rich oiled Western Red Cedar timber soffits and slats with real wood grain and warm bounced light; crystal-clear multi-pane architectural glass with true Fresnel sky/tree reflections and warm glowing interior rooms visible inside; matte powder-coated black steel mullions and frosted glass balustrades.',
+    '- Water & Paving: shimmering real turquoise swimming pool water with wind ripples, bright underwater solar caustics, wet darkened travertine coping stones, and honed large-format travertine pavers with crisp hairline grout joints.',
+    '- Living Landscaping & Sky: replace all 3D/billboard trees, shrubs, and flat green lawn with real living multi-branched Mediterranean olive and Highveld acacia trees with rough bark, thousands of individual translucent sunlit leaves casting dappled shadows, organic dense lawn grass blades with real soil/stone edging, golden Highveld veld tufts outside the boundary walls, and a real photographic sky with natural clouds and soft atmospheric depth haze on the distant wooded hills.',
+    '- Optical Camera Realism: true physical global illumination, soft penumbra sunlight shadows, natural highlight roll-off, subtle optical depth of field, micro-contrast, and fine organic medium-format sensor grain.',
     `Camera: ${camDesc}.`,
-    req.stylePreset ? `Photographic Style: ${req.stylePreset}.` : '',
-    `Natural Lighting & Atmosphere: ${req.lighting}.`,
-    `Surface Finishes: ${req.materialSummary}.`,
-    req.customPrompt.trim() ? `Lighting/Mood Direction (apply ONLY to visible elements in Image 1 without changing the camera angle): ${req.customPrompt.trim()}.` : '',
+    req.stylePreset ? `Editorial Style: ${req.stylePreset}.` : '',
+    `Lighting & Atmosphere: ${req.lighting}.`,
+    `Specified Finishes: ${req.materialSummary}.`,
+    req.customPrompt.trim() ? `Additional Art Direction: ${req.customPrompt.trim()}.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -140,8 +139,7 @@ export async function generateShowcaseRender(
   // 1. Try Serverless Vercel Proxy (`/api/ai`) whenever no browser-stored key is present for the selected engine!
   if (needsServerProxy) {
     try {
-      const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1280);
-      const normalData = req.normalImageUrl ? await toFullColorSnapBase64(req.normalImageUrl, 1024) : null;
+      const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1408);
       const apiRes = await fetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -151,7 +149,6 @@ export async function generateShowcaseRender(
           prompt,
           referenceBase64: imgData.base64,
           mimeType: imgData.mimeType,
-          ...(normalData ? { normalBase64: normalData.base64, normalMimeType: normalData.mimeType } : {}),
         }),
       });
       const contentType = apiRes.headers.get('content-type') ?? '';
@@ -174,17 +171,15 @@ export async function generateShowcaseRender(
     }
   }
 
-  // 2. Direct Nano Banana / Nano Banana Pro (Google Gemini Native Image Generation)
+  // 2. Direct Nano Banana / Nano Banana Pro (Google Gemini Native Image Generation — single clean color plate!)
   if (wantsNano && hasClientGemini) {
-    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1280);
-    const normalData = req.normalImageUrl ? await toFullColorSnapBase64(req.normalImageUrl, 1024) : null;
+    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1408);
     const modelOrder =
       req.provider === 'nano-banana-pro'
         ? ['gemini-3-pro-image-preview', 'gemini-2.5-flash-image']
         : ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'];
     const requestParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { inlineData: { mimeType: imgData.mimeType, data: imgData.base64 } },
-      ...(normalData ? [{ inlineData: { mimeType: normalData.mimeType, data: normalData.base64 } }] : []),
       { text: prompt },
     ];
     for (const model of modelOrder) {
@@ -195,11 +190,11 @@ export async function generateShowcaseRender(
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'x-goog-api-key': req.geminiKey!.trim(),
+              'x-goog-api-key': req.geminiKey!.replace(/[\r\n\s]+/g, '').trim(),
             },
             body: JSON.stringify({
               contents: [{ parts: requestParts }],
-              generationConfig: { responseModalities: ['IMAGE', 'TEXT'], temperature: 0.32 },
+              generationConfig: { responseModalities: ['IMAGE', 'TEXT'], temperature: 0.58 },
             }),
           },
         );
@@ -232,10 +227,14 @@ export async function generateShowcaseRender(
   // 3. Fal.ai FLUX.1 Kontext Pro (Photoreal 1:1 Re-Photography) + Flux Dev fallback
   let falFailureNote: string | null = null;
   if ((req.provider === 'fal' || req.provider === 'auto') && req.falKey?.trim()) {
-    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1280);
+    const cleanFal = req.falKey.replace(/[\r\n\s]+/g, '').trim();
+    if (!cleanFal.includes(':')) {
+      falFailureNote = 'Invalid Fal.ai key format — paste a single-line key_id:key_secret from fal.ai/dashboard/keys.';
+    } else {
+    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1408);
     const falHeaders = {
       'Content-Type': 'application/json',
-      Authorization: `Key ${req.falKey.trim()}`,
+      Authorization: `Key ${cleanFal}`,
     };
     const dataUri = `data:${imgData.mimeType};base64,${imgData.base64}`;
 
@@ -247,7 +246,7 @@ export async function generateShowcaseRender(
         body: JSON.stringify({
           prompt,
           image_url: dataUri,
-          guidance_scale: 3.5,
+          guidance_scale: 4.5,
           output_format: 'jpeg',
         }),
       });
@@ -291,6 +290,7 @@ export async function generateShowcaseRender(
       } catch (e) {
         falFailureNote = `Fal.ai network error: ${e instanceof Error ? e.message : String(e)}`;
       }
+    }
     }
   } else if (req.provider === 'fal' && !proxyFailureNote) {
     falFailureNote = 'No Fal.ai API key configured in Key Settings (key_id:key_secret).';
