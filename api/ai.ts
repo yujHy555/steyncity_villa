@@ -52,10 +52,14 @@ export async function POST(req: Request): Promise<Response> {
       prompt?: string;
       referenceBase64?: string;
       mimeType?: string;
+      referenceUrl?: string;
       endReferenceBase64?: string;
       endMimeType?: string;
+      endReferenceUrl?: string;
       durationSec?: number;
       aspectRatio?: string;
+      statusUrl?: string;
+      responseUrl?: string;
     };
 
     const provider = body.provider ?? 'auto';
@@ -86,6 +90,155 @@ export async function POST(req: Request): Promise<Response> {
         // graceful fallback to client-side architectural depth heuristic
       }
       return jsonResponse({ fallback: true, reason: 'Depth Anything V2 unavailable; using instant architectural depth map.' });
+    }
+
+    if (body.action === 'video-submit') {
+      if (!falKey) {
+        return jsonResponse({
+          fallback: true,
+          reason: 'Server FAL_KEY is not configured in Vercel Environment Variables (or enter your Fal.ai key in the Key icon).',
+        });
+      }
+      if (!isValidFalKeyFormat(falKey)) {
+        return jsonResponse({
+          fallback: true,
+          reason: 'Vercel FAL_KEY has an invalid format — create a key at fal.ai/dashboard/keys and paste the full key.',
+        });
+      }
+      const startUri =
+        body.referenceUrl && /^https?:\/\//i.test(body.referenceUrl)
+          ? body.referenceUrl
+          : body.referenceBase64
+            ? `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`
+            : '';
+      if (!body.prompt || !startUri) {
+        return jsonResponse({ fallback: true, reason: 'Missing start image or prompt for AI video generation.' });
+      }
+      const tailUri =
+        body.endReferenceUrl && /^https?:\/\//i.test(body.endReferenceUrl)
+          ? body.endReferenceUrl
+          : body.endReferenceBase64
+            ? `data:${body.endMimeType || 'image/jpeg'};base64,${body.endReferenceBase64}`
+            : undefined;
+      const klingDuration = (body.durationSec ?? 5) >= 8 ? '10' : '5';
+
+      const queueCandidates: Array<{ model: string; payload: Record<string, unknown> }> = tailUri
+        ? [
+            {
+              model: 'fal-ai/kling-video/v1.6/pro/image-to-video',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                tail_image_url: tailUri,
+                duration: klingDuration,
+                aspect_ratio: body.aspectRatio || '16:9',
+              },
+            },
+            {
+              model: 'fal-ai/kling-video/v1.6/standard/image-to-video',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                duration: klingDuration,
+                aspect_ratio: body.aspectRatio || '16:9',
+              },
+            },
+          ]
+        : [
+            {
+              model: 'fal-ai/kling-video/v1.6/standard/image-to-video',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                duration: klingDuration,
+                aspect_ratio: body.aspectRatio || '16:9',
+              },
+            },
+          ];
+
+      let lastStatus = 500;
+      let lastErrTxt = '';
+      for (const candidate of queueCandidates) {
+        const res = await fetch(`https://queue.fal.run/${candidate.model}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` },
+          body: JSON.stringify(candidate.payload),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            request_id?: string;
+            status_url?: string;
+            response_url?: string;
+            video?: { url?: string };
+          };
+          if (data.video?.url) {
+            return jsonResponse({ status: 'COMPLETED', videoUrl: data.video.url, providerUsed: 'fal', model: candidate.model });
+          }
+          if (data.request_id || data.status_url) {
+            return jsonResponse({
+              status: 'IN_QUEUE',
+              requestId: data.request_id,
+              statusUrl: data.status_url || `https://queue.fal.run/${candidate.model}/requests/${data.request_id}/status`,
+              responseUrl: data.response_url || `https://queue.fal.run/${candidate.model}/requests/${data.request_id}`,
+              model: candidate.model,
+            });
+          }
+        } else {
+          lastStatus = res.status;
+          lastErrTxt = (await res.text().catch(() => '')).slice(0, 180);
+          if (res.status === 401 || res.status === 402 || res.status === 403) break;
+        }
+      }
+      return jsonResponse({
+        fallback: true,
+        reason: redactSecret(`Fal.ai video submit returned HTTP ${lastStatus}${lastErrTxt ? `: ${lastErrTxt}` : ''}`, falKey),
+      });
+    }
+
+    if (body.action === 'video-status') {
+      if (!falKey) {
+        return jsonResponse({ status: 'FAILED', reason: 'Server FAL_KEY is not configured.' });
+      }
+      const statusUrl = body.statusUrl ?? '';
+      const responseUrl = body.responseUrl ?? '';
+      if (!statusUrl.startsWith('https://queue.fal.run/') || !responseUrl.startsWith('https://queue.fal.run/')) {
+        return jsonResponse({ status: 'FAILED', reason: 'Invalid Fal queue status URL.' }, 400);
+      }
+      const stRes = await fetch(statusUrl, {
+        headers: { Authorization: `Key ${falKey}` },
+      });
+      if (!stRes.ok) {
+        const errTxt = (await stRes.text().catch(() => '')).slice(0, 160);
+        return jsonResponse({
+          status: 'FAILED',
+          reason: redactSecret(`Fal queue status HTTP ${stRes.status}${errTxt ? `: ${errTxt}` : ''}`, falKey),
+        });
+      }
+      const st = (await stRes.json()) as { status?: string; queue_position?: number; error?: string };
+      if (st.status === 'FAILED') {
+        return jsonResponse({ status: 'FAILED', reason: st.error || 'Fal.ai video generation failed.' });
+      }
+      if (st.status === 'COMPLETED') {
+        const outRes = await fetch(responseUrl, {
+          headers: { Authorization: `Key ${falKey}` },
+        });
+        if (!outRes.ok) {
+          const errTxt = (await outRes.text().catch(() => '')).slice(0, 160);
+          return jsonResponse({
+            status: 'FAILED',
+            reason: redactSecret(`Fal video fetch HTTP ${outRes.status}${errTxt ? `: ${errTxt}` : ''}`, falKey),
+          });
+        }
+        const out = (await outRes.json()) as { video?: { url?: string } };
+        if (out.video?.url) {
+          return jsonResponse({ status: 'COMPLETED', videoUrl: out.video.url, providerUsed: 'fal' });
+        }
+        return jsonResponse({ status: 'FAILED', reason: 'Fal.ai completed but returned no video URL.' });
+      }
+      return jsonResponse({
+        status: st.status || 'IN_PROGRESS',
+        queuePosition: st.queue_position,
+      });
     }
 
     if (body.action === 'render-video') {

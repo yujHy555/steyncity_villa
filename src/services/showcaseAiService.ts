@@ -36,11 +36,17 @@ export interface ShowcaseVideoRequest {
   endImageUrl?: string;
   durationSec?: number;
   provider: ShowcaseAiProvider;
+  keyframeEngine?: ShowcaseAiProvider;
+  manifest?: ArchPlanShowcaseManifest;
+  stylePreset?: string;
+  lightingLabel?: string;
+  materialSummary?: string;
   geminiKey?: string;
   falKey?: string;
   aspectRatio?: '16:9' | '1:1' | '9:16';
   targetWidth?: number;
   targetHeight?: number;
+  onProgress?: (status: string) => void;
 }
 
 export interface ShowcaseVideoResult {
@@ -424,68 +430,170 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
   const cinemaPrompt = `Real-world live-action architectural cinema drone footage shot on ARRI Alexa (indistinguishable from real video, NOT CGI or 3D animation, natural rippling water and wind in real trees). ${req.prompt}. Keep exact architectural geometry and smooth cinema gimbal camera motion.`;
   const klingDuration = (req.durationSec ?? 5) >= 8 ? '10' : '5';
 
+  let startFrameUrl = req.startImageUrl;
+  let endFrameUrl = req.endImageUrl;
+
+  // Step 1 (optional): When user chose Nano Banana 2.5 / Nano Banana 3 Pro, photorealize Start & End 3D plates first so the AI Video animates between photorealistic keyframes!
+  const wantsPhotorealKeyframes =
+    req.manifest &&
+    (req.keyframeEngine === 'nano-banana' || req.keyframeEngine === 'nano-banana-pro' || req.keyframeEngine === 'auto');
+  if (wantsPhotorealKeyframes && req.manifest) {
+    try {
+      req.onProgress?.(
+        `Step 1/2: Photorealizing ${endFrameUrl ? 'Start & End' : 'Start'} keyframes with ${
+          req.keyframeEngine === 'nano-banana-pro' ? 'Nano Banana 3 Pro' : 'Nano Banana 2.5'
+        }…`,
+      );
+      const kfProvider = req.keyframeEngine === 'auto' ? 'nano-banana' : req.keyframeEngine!;
+      const baseKfReq: ShowcaseRenderRequest = {
+        viewpointId: req.manifest.renderStudio.viewpoints[0]?.id ?? 'rear-poolside',
+        lighting: req.lightingLabel ?? (req.lighting === 'dusk' ? 'Golden Hour / Dusk' : 'Bright Daylight'),
+        stylePreset: req.stylePreset ?? 'Photoreal Architectural Photography',
+        materialSummary: req.materialSummary ?? 'Dry-stacked limestone, cedar timber, architectural concrete, black aluminum glazing',
+        customPrompt: '',
+        provider: kfProvider,
+        geminiKey: req.geminiKey,
+        falKey: req.falKey,
+        cameraMeta: { focalLengthMm: 28, aspectRatio: req.aspectRatio ?? '16:9', cameraHeightM: 3.5 },
+      };
+      const [startKf, endKf] = await Promise.all([
+        generateShowcaseRender(req.manifest, { ...baseKfReq, referenceImageUrl: startFrameUrl }),
+        endFrameUrl ? generateShowcaseRender(req.manifest, { ...baseKfReq, referenceImageUrl: endFrameUrl }) : Promise.resolve(null),
+      ]);
+      if (startKf.providerUsed !== 'demo' && startKf.imageUrl) startFrameUrl = startKf.imageUrl;
+      if (endKf && endKf.providerUsed !== 'demo' && endKf.imageUrl) endFrameUrl = endKf.imageUrl;
+    } catch {
+      // Proceed smoothly with original 3D frames if keyframe pass fails
+    }
+  }
+
+  const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+  let lastErrorNote: string | null = null;
+
+  // Step 2a: Server-proxied Async Queue via Vercel `/api/ai` (ZERO 60s serverless timeouts!)
   if (req.provider !== 'demo' && !req.falKey?.trim()) {
     try {
-      const imgData = await toFullColorSnapBase64(req.startImageUrl, 1280);
-      const endData = req.endImageUrl ? await toFullColorSnapBase64(req.endImageUrl, 1280) : null;
-      const apiRes = await fetch('/api/ai', {
+      req.onProgress?.('Step 2/2: Submitting Start → End keyframes to Fal.ai Kling Pro video queue…');
+      const startIsHttp = /^https?:\/\//i.test(startFrameUrl);
+      const endIsHttp = Boolean(endFrameUrl && /^https?:\/\//i.test(endFrameUrl));
+      const imgData = startIsHttp ? null : await toFullColorSnapBase64(startFrameUrl, 1280);
+      const endData = endFrameUrl && !endIsHttp ? await toFullColorSnapBase64(endFrameUrl, 1280) : null;
+
+      const submitRes = await fetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'render-video',
-          provider: req.provider,
+          action: 'video-submit',
+          provider: 'fal',
           prompt: cinemaPrompt,
-          referenceBase64: imgData.base64,
-          mimeType: imgData.mimeType,
-          ...(endData ? { endReferenceBase64: endData.base64, endMimeType: endData.mimeType } : {}),
+          ...(startIsHttp
+            ? { referenceUrl: startFrameUrl }
+            : { referenceBase64: imgData?.base64, mimeType: imgData?.mimeType }),
+          ...(endFrameUrl
+            ? endIsHttp
+              ? { endReferenceUrl: endFrameUrl }
+              : { endReferenceBase64: endData?.base64, endMimeType: endData?.mimeType }
+            : {}),
           durationSec: req.durationSec ?? 5,
           aspectRatio: req.aspectRatio ?? '16:9',
         }),
       });
-      if (apiRes.ok && (apiRes.headers.get('content-type') ?? '').includes('application/json')) {
-        const json = (await apiRes.json()) as { videoUrl?: string; providerUsed?: 'fal' };
-        if (json.videoUrl) {
-          return { videoUrl: json.videoUrl, providerUsed: 'fal' };
+
+      if (submitRes.ok && (submitRes.headers.get('content-type') ?? '').includes('application/json')) {
+        const subJson = (await submitRes.json()) as {
+          status?: string;
+          videoUrl?: string;
+          statusUrl?: string;
+          responseUrl?: string;
+          reason?: string;
+        };
+        if (subJson.videoUrl) {
+          return { videoUrl: subJson.videoUrl, providerUsed: 'fal' };
         }
+        if (subJson.statusUrl && subJson.responseUrl) {
+          const startedAt = Date.now();
+          for (let attempt = 0; attempt < 75; attempt++) {
+            await sleep(3000);
+            const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+            req.onProgress?.(`Generating Photoreal AI Video via Fal.ai Kling Pro (${elapsedSec}s elapsed)…`);
+            const pollRes = await fetch('/api/ai', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'video-status',
+                statusUrl: subJson.statusUrl,
+                responseUrl: subJson.responseUrl,
+              }),
+            });
+            if (!pollRes.ok) continue;
+            const st = (await pollRes.json()) as { status?: string; videoUrl?: string; reason?: string; queuePosition?: number };
+            if (st.status === 'COMPLETED' && st.videoUrl) {
+              return { videoUrl: st.videoUrl, providerUsed: 'fal' };
+            }
+            if (st.status === 'FAILED') {
+              lastErrorNote = st.reason || 'Fal.ai video generation failed.';
+              break;
+            }
+            if (typeof st.queuePosition === 'number') {
+              req.onProgress?.(`Fal.ai Kling Pro queue position #${st.queuePosition + 1} (${elapsedSec}s elapsed)…`);
+            }
+          }
+          if (!lastErrorNote) lastErrorNote = 'AI Video timed out after 3.5 minutes in Fal queue.';
+        } else if (subJson.reason) {
+          lastErrorNote = subJson.reason;
+        }
+      } else {
+        lastErrorNote = `Video API returned HTTP ${submitRes.status}`;
       }
-    } catch {
-      // fall through
+    } catch (e) {
+      lastErrorNote = e instanceof Error ? e.message : 'Network error submitting AI video.';
     }
   }
 
+  // Step 2b: Direct client-key Fal.ai Async Queue
   if ((req.provider === 'fal' || req.provider === 'auto') && req.falKey?.trim()) {
-    const imgData = await toFullColorSnapBase64(req.startImageUrl, 1280);
-    const endData = req.endImageUrl ? await toFullColorSnapBase64(req.endImageUrl, 1280) : null;
-    const startUri = `data:${imgData.mimeType};base64,${imgData.base64}`;
-    const tailUri = endData ? `data:${endData.mimeType};base64,${endData.base64}` : undefined;
-    const endpoint = tailUri
-      ? '/api/fal-sync/fal-ai/kling-video/v1.6/pro/image-to-video'
-      : '/api/fal-sync/fal-ai/kling-video/v1.6/standard/image-to-video';
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Key ${req.falKey.trim()}`,
-      },
-      body: JSON.stringify({
-        prompt: cinemaPrompt,
-        image_url: startUri,
-        ...(tailUri ? { tail_image_url: tailUri } : {}),
-        duration: klingDuration,
-        aspect_ratio: req.aspectRatio ?? '16:9',
-      }),
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { video?: { url?: string } };
-      if (json.video?.url) {
-        return { videoUrl: json.video.url, providerUsed: 'fal' };
+    try {
+      req.onProgress?.('Submitting Start → End keyframes to Fal.ai Kling Pro…');
+      const imgData = await toFullColorSnapBase64(startFrameUrl, 1280);
+      const endData = endFrameUrl ? await toFullColorSnapBase64(endFrameUrl, 1280) : null;
+      const startUri = `data:${imgData.mimeType};base64,${imgData.base64}`;
+      const tailUri = endData ? `data:${endData.mimeType};base64,${endData.base64}` : undefined;
+      const endpoint = tailUri
+        ? '/api/fal-sync/fal-ai/kling-video/v1.6/pro/image-to-video'
+        : '/api/fal-sync/fal-ai/kling-video/v1.6/standard/image-to-video';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Key ${req.falKey.trim()}`,
+        },
+        body: JSON.stringify({
+          prompt: cinemaPrompt,
+          image_url: startUri,
+          ...(tailUri ? { tail_image_url: tailUri } : {}),
+          duration: klingDuration,
+          aspect_ratio: req.aspectRatio ?? '16:9',
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { video?: { url?: string } };
+        if (json.video?.url) {
+          return { videoUrl: json.video.url, providerUsed: 'fal' };
+        }
+      } else {
+        const errTxt = (await res.text().catch(() => '')).slice(0, 160);
+        lastErrorNote = `Fal.ai video HTTP ${res.status}${errTxt ? `: ${errTxt}` : ''}`;
       }
+    } catch (e) {
+      lastErrorNote = e instanceof Error ? e.message : 'Fal.ai direct video request failed.';
     }
   }
 
   return {
     videoUrl: '',
     providerUsed: 'demo',
-    note: 'Simulated 3D-tracked architectural drone sweep running with live 3D object detection telemetry.',
+    note: lastErrorNote
+      ? `⚠ AI Video notice: ${lastErrorNote}`
+      : '3D camera preview active — configure FAL_KEY to render cloud AI video.',
   };
 }

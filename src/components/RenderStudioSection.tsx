@@ -117,17 +117,35 @@ export const RenderStudioSection: React.FC<Props> = ({
     providerLabel: string;
     lightingLabel: string;
   } | null>(null);
+  const [popupVideo, setPopupVideo] = useState<{
+    videoUrl?: string;
+    previewFrames?: string[];
+    width: number;
+    height: number;
+    durationSec: number;
+    providerLabel: string;
+    lightingLabel: string;
+  } | null>(null);
   const [popupFitMode, setPopupFitMode] = useState<'actual' | 'fit'>('actual');
   const [popupShowBefore, setPopupShowBefore] = useState(false);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const popupPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const decodedPreviewImgsRef = useRef<HTMLImageElement[]>([]);
+  const previewProgressRef = useRef<number>(0);
+  const previewPlayingRef = useRef<boolean>(false);
+  previewPlayingRef.current = videoPlaying;
 
   useEffect(() => {
-    if (!popupRender) return;
+    if (!popupRender && !popupVideo) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPopupRender(null);
+      if (e.key === 'Escape') {
+        setPopupRender(null);
+        setPopupVideo(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [popupRender]);
+  }, [popupRender, popupVideo]);
 
   const latestShotRef = useRef<Captured3DCameraShot | null>(capturedShot ?? null);
   latestShotRef.current = capturedShot ?? null;
@@ -160,6 +178,7 @@ export const RenderStudioSection: React.FC<Props> = ({
     setBeforeUrl(capturedShot.beautyDataUrl);
     setRenderedUrl(capturedShot.beautyDataUrl);
     setVideoUrl(null);
+    previewProgressRef.current = 0;
     setVideoBlend(0);
     setVideoPlaying(capturedShot.mode === 'video' && Boolean(capturedShot.videoPreviewFrames && capturedShot.videoPreviewFrames.length > 1));
     setSliderPct(50);
@@ -179,24 +198,84 @@ export const RenderStudioSection: React.FC<Props> = ({
     );
   }, [capturedShot]);
 
-  // Smooth 60fps real-time playback of the captured 3D camera animation frames in Video Preview mode
+  // Pre-decode all captured 3D preview frames ONCE into memory for locked 60fps canvas playback (zero base64 stutter!)
   useEffect(() => {
-    if (!videoPlaying || videoUrl) return;
+    const seq = capturedShot?.videoPreviewFrames;
+    if (!seq || seq.length === 0) {
+      decodedPreviewImgsRef.current = [];
+      return;
+    }
+    let cancelled = false;
+    const imgs: HTMLImageElement[] = new Array(seq.length);
+    seq.forEach((src, i) => {
+      const im = new Image();
+      im.onload = () => {
+        if (cancelled) return;
+        imgs[i] = im;
+        if (i === 0) {
+          decodedPreviewImgsRef.current = imgs;
+          const drawFirst = (cv: HTMLCanvasElement | null) => {
+            if (!cv) return;
+            cv.width = im.naturalWidth || 960;
+            cv.height = im.naturalHeight || 540;
+            cv.getContext('2d')?.drawImage(im, 0, 0, cv.width, cv.height);
+          };
+          drawFirst(previewCanvasRef.current);
+          drawFirst(popupPreviewCanvasRef.current);
+        }
+      };
+      im.src = src;
+    });
+    decodedPreviewImgsRef.current = imgs;
+    return () => {
+      cancelled = true;
+    };
+  }, [capturedShot?.videoPreviewFrames]);
+
+  // Silky 60fps zero-stutter canvas playback loop (draws pre-decoded frames directly without React re-renders per frame!)
+  useEffect(() => {
+    if (outputMode !== 'video' || videoUrl) return;
+    const seqLen = capturedShot?.videoPreviewFrames?.length ?? 0;
+    if (seqLen < 2) return;
     const durMs = Math.max(1000, (capturedShot?.videoDurationSec ?? 5) * 1000);
     let rafId = 0;
     let lastNow = performance.now();
-    const tick = (now: number) => {
-      const dt = Math.min(100, now - lastNow);
-      lastNow = now;
-      setVideoBlend((prev) => {
-        const next = prev + dt / durMs;
-        return next >= 1 ? 0 : next;
-      });
-      rafId = window.requestAnimationFrame(tick);
+    let uiTick = 0;
+
+    const drawAtProgress = (p: number) => {
+      const imgs = decodedPreviewImgsRef.current;
+      if (!imgs.length) return;
+      const idx = Math.min(imgs.length - 1, Math.max(0, Math.round(p * (imgs.length - 1))));
+      const im = imgs[idx] ?? imgs[0];
+      if (!im || !im.complete || !im.naturalWidth) return;
+      for (const cv of [previewCanvasRef.current, popupPreviewCanvasRef.current]) {
+        if (!cv) continue;
+        if (cv.width !== im.naturalWidth || cv.height !== im.naturalHeight) {
+          cv.width = im.naturalWidth;
+          cv.height = im.naturalHeight;
+        }
+        cv.getContext('2d')?.drawImage(im, 0, 0, cv.width, cv.height);
+      }
     };
-    rafId = window.requestAnimationFrame(tick);
+
+    const loop = (now: number) => {
+      rafId = window.requestAnimationFrame(loop);
+      const dt = Math.min(80, now - lastNow);
+      lastNow = now;
+      if (previewPlayingRef.current) {
+        let next = previewProgressRef.current + dt / durMs;
+        if (next >= 1) next = 0;
+        previewProgressRef.current = next;
+      }
+      drawAtProgress(previewProgressRef.current);
+      uiTick++;
+      if (uiTick % 4 === 0) {
+        setVideoBlend(previewProgressRef.current);
+      }
+    };
+    rafId = window.requestAnimationFrame(loop);
     return () => window.cancelAnimationFrame(rafId);
-  }, [videoPlaying, videoUrl, capturedShot?.videoDurationSec]);
+  }, [outputMode, videoUrl, capturedShot?.videoPreviewFrames, capturedShot?.videoDurationSec]);
 
   const handleRenderStill = async (shotOverride?: Captured3DCameraShot | null) => {
     const activeShot = shotOverride ?? (use3dCapture ? latestShotRef.current : null);
@@ -296,25 +375,109 @@ export const RenderStudioSection: React.FC<Props> = ({
         targetWidth: activeVideoRes.width,
         targetHeight: activeVideoRes.height,
         provider: falKey ? 'fal' : 'auto',
+        keyframeEngine: aiEngine,
+        manifest,
+        stylePreset: selectedStyle,
+        lightingLabel: selectedLighting,
+        materialSummary: materialStyle,
         geminiKey,
         falKey,
+        onProgress: (msg) => setStatusNote(msg),
       });
       if (res.videoUrl) {
         setVideoUrl(res.videoUrl);
-        setStatusNote(`Live ${activeVideoRes.width}×${activeVideoRes.height} AI Video generated via Fal.ai Kling! Ready to play.`);
+        const engineLabel =
+          aiEngine === 'nano-banana-pro'
+            ? 'NANO BANANA 3 PRO + KLING PRO'
+            : aiEngine === 'nano-banana'
+              ? 'NANO BANANA 2.5 + KLING PRO'
+              : 'FAL.AI KLING PRO';
+        setStatusNote(`Live ${activeVideoRes.width}×${activeVideoRes.height} AI Video ready (${engineLabel})!`);
+        setPopupFitMode('fit');
+        setPopupVideo({
+          videoUrl: res.videoUrl,
+          width: activeVideoRes.width,
+          height: activeVideoRes.height,
+          durationSec: activeShot?.videoDurationSec ?? 5,
+          providerLabel: engineLabel,
+          lightingLabel: selectedLighting,
+        });
       } else {
         setVideoUrl(null);
         setVideoPlaying(true);
         setStatusNote(
-          capturedShot?.endBeautyDataUrl
-            ? `3D Start→End Keyframe Preview (${activeVideoRes.width}×${activeVideoRes.height} · ${activeVideoRes.aspectRatio}) playing.`
-            : `3D Camera Cinema Preview (${activeVideoRes.width}×${activeVideoRes.height} · ${activeVideoRes.aspectRatio}) playing.`,
+          res.note ??
+            `3D Camera Preview (${activeVideoRes.width}×${activeVideoRes.height} · ${activeVideoRes.aspectRatio}) playing.`,
         );
       }
     } catch (e) {
       setStatusNote(e instanceof Error ? e.message : 'Video generation notice');
     } finally {
       setIsRendering(false);
+    }
+  };
+
+  const handleSave3DPreviewClip = async () => {
+    const imgs = decodedPreviewImgsRef.current.filter((im) => im && im.complete && im.naturalWidth);
+    if (imgs.length < 2 || typeof MediaRecorder === 'undefined') return;
+    const durSec = capturedShot?.videoDurationSec ?? 5;
+    setStatusNote('Recording smooth 3D camera preview clip (.webm)…');
+    const cv = document.createElement('canvas');
+    cv.width = imgs[0].naturalWidth || 960;
+    cv.height = imgs[0].naturalHeight || 540;
+    const ctx = cv.getContext('2d')!;
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
+    const recorder = new MediaRecorder(cv.captureStream(30), { mimeType: mime });
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data);
+    };
+    const done = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
+    });
+    recorder.start();
+    const frameMs = Math.max(33, Math.round((durSec * 1000) / imgs.length));
+    for (const im of imgs) {
+      ctx.drawImage(im, 0, 0, cv.width, cv.height);
+      await new Promise((r) => window.setTimeout(r, frameMs));
+    }
+    recorder.stop();
+    const blob = await done;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ArchPlan_3D_Camera_Preview_${durSec}s.webm`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    setStatusNote(`Saved 3D camera preview clip (${a.download})!`);
+  };
+
+  const handleDownloadVideo = async (urlToSave?: string) => {
+    const src = urlToSave ?? videoUrl;
+    if (!src) return;
+    const filename = `ArchPlan_AI_Video_${activeVideoRes.id}_${selectedLighting.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp4`;
+    try {
+      const resp = await fetch(src);
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch {
+      const link = document.createElement('a');
+      link.href = src;
+      link.download = filename;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
     }
   };
 
@@ -509,10 +672,21 @@ export const RenderStudioSection: React.FC<Props> = ({
               onChange={(e) => setAiEngine(e.target.value as ShowcaseAiProvider)}
               className="w-full rounded border border-[#DED7C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1C1B18] outline-none focus:border-[#8C7758]"
             >
-              <option value="nano-banana">Nano Banana (Gemini 2.5 Flash Image)</option>
-              <option value="nano-banana-pro">Nano Banana Pro (Gemini 3 Pro Image)</option>
-              <option value="fal">Fal.ai FLUX.1 Kontext Max (Photoreal)</option>
-              <option value="auto">Auto Best Available</option>
+              {outputMode === 'video' ? (
+                <>
+                  <option value="nano-banana-pro">Nano Banana 3 Pro Keyframes + Fal Kling 1.6 Pro Video</option>
+                  <option value="nano-banana">Nano Banana 2.5 Keyframes + Fal Kling 1.6 Pro Video</option>
+                  <option value="fal">Fal.ai Kling 1.6 Pro Direct (Start → End 3D Video)</option>
+                  <option value="auto">Auto Best Available (Photoreal Keyframes + Kling Pro)</option>
+                </>
+              ) : (
+                <>
+                  <option value="nano-banana">Nano Banana (Gemini 2.5 Flash Image)</option>
+                  <option value="nano-banana-pro">Nano Banana Pro (Gemini 3 Pro Image)</option>
+                  <option value="fal">Fal.ai FLUX.1 Kontext Max (Photoreal)</option>
+                  <option value="auto">Auto Best Available</option>
+                </>
+              )}
             </select>
           </div>
 
@@ -688,28 +862,93 @@ export const RenderStudioSection: React.FC<Props> = ({
         {outputMode === 'video' ? (
           <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#12161F]">
             {videoUrl ? (
-              <video src={videoUrl} controls autoPlay loop className="h-full w-full object-contain" />
+              <div className="relative flex h-full w-full items-center justify-center bg-[#0c1018]">
+                <video src={videoUrl} controls autoPlay loop playsInline className="h-full w-full object-contain" />
+                <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPopupFitMode('fit');
+                      setPopupVideo({
+                        videoUrl,
+                        width: activeVideoRes.width,
+                        height: activeVideoRes.height,
+                        durationSec: capturedShot?.videoDurationSec ?? 5,
+                        providerLabel: aiEngine.toUpperCase(),
+                        lightingLabel: selectedLighting,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded border border-white/25 bg-black/75 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white backdrop-blur-md hover:border-[#C7AD84] hover:bg-[#8C7758]"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    <span>POPUP VIDEO</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadVideo(videoUrl)}
+                    className="inline-flex items-center gap-1.5 rounded bg-[#8C7758] px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white shadow-md hover:bg-[#756247]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>SAVE VIDEO (.MP4)</span>
+                  </button>
+                </div>
+              </div>
             ) : (
               <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#0e121a]">
                 {(() => {
                   const seq = capturedShot?.videoPreviewFrames;
                   const hasReal3DSeq = Boolean(seq && seq.length > 1);
-                  const activeFrameUrl = hasReal3DSeq
-                    ? seq![Math.min(seq!.length - 1, Math.max(0, Math.round(videoBlend * (seq!.length - 1))))]
-                    : renderedUrl;
                   const durSec = capturedShot?.videoDurationSec ?? 5;
                   return (
                     <>
-                      <img
-                        src={activeFrameUrl}
-                        alt="Exact 3D Camera Animation Frame"
-                        className="h-full w-full object-contain"
-                      />
+                      {hasReal3DSeq ? (
+                        <canvas
+                          ref={previewCanvasRef}
+                          className="h-full w-full object-contain"
+                          style={{ objectFit: 'contain' }}
+                        />
+                      ) : (
+                        <img
+                          src={renderedUrl}
+                          alt="Exact 3D Camera Animation Frame"
+                          className="h-full w-full object-contain"
+                        />
+                      )}
                       <div className="pointer-events-none absolute top-4 left-4 z-20 rounded-full border border-white/25 bg-black/75 px-3 py-1 font-mono-tech text-[10px] font-semibold tracking-[0.14em] text-[#F5EAD6] backdrop-blur-xs">
                         {hasReal3DSeq
                           ? `EXACT 3D CAMERA PREVIEW • ${seq!.length} FRAMES • ${durSec}s`
                           : 'START FRAME PREVIEW • SET START & END IN 3D CAMERA MODE FOR FULL MOVE'}
                       </div>
+                      {hasReal3DSeq && (
+                        <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPopupFitMode('fit');
+                              setPopupVideo({
+                                previewFrames: seq,
+                                width: activeVideoRes.width,
+                                height: activeVideoRes.height,
+                                durationSec: durSec,
+                                providerLabel: '3D CAMERA PREVIEW',
+                                lightingLabel: selectedLighting,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded border border-white/25 bg-black/75 px-3 py-1.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-md hover:border-[#C7AD84] hover:bg-[#8C7758]"
+                          >
+                            <Maximize2 className="h-3 w-3" />
+                            <span>POPUP CLIP</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSave3DPreviewClip()}
+                            className="inline-flex items-center gap-1.5 rounded border border-white/25 bg-black/75 px-3 py-1.5 text-[10px] font-semibold tracking-wider text-[#F5EAD6] backdrop-blur-md hover:border-[#C7AD84] hover:bg-[#8C7758]"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>SAVE 3D CLIP</span>
+                          </button>
+                        </div>
+                      )}
                       <div className="absolute bottom-5 left-1/2 z-20 flex w-[min(92%,560px)] -translate-x-1/2 items-center gap-3 rounded-2xl border border-white/25 bg-black/80 px-4 py-2.5 text-xs text-white shadow-2xl backdrop-blur-md">
                         <button
                           type="button"
@@ -732,8 +971,10 @@ export const RenderStudioSection: React.FC<Props> = ({
                             max={1000}
                             value={Math.round(videoBlend * 1000)}
                             onChange={(e) => {
+                              const next = Number(e.target.value) / 1000;
                               setVideoPlaying(false);
-                              setVideoBlend(Number(e.target.value) / 1000);
+                              previewProgressRef.current = next;
+                              setVideoBlend(next);
                             }}
                             aria-label="Scrub 3D video preview timeline"
                             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -872,6 +1113,152 @@ export const RenderStudioSection: React.FC<Props> = ({
           </>
         )}
       </div>
+
+      {/* Auto-Opening Full-Size AI Video Lightbox Window (with Save / Download & Exact Size Toggle!) */}
+      {popupVideo &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] flex flex-col bg-black/90 backdrop-blur-md"
+            onClick={() => setPopupVideo(null)}
+          >
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 bg-[#121210]/95 px-5 py-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2.5">
+                <Film className="h-4 w-4 text-[#C7AD84]" />
+                <span className="text-xs font-semibold tracking-[0.14em] uppercase">
+                  AI Video Output · {popupVideo.width} × {popupVideo.height} · {popupVideo.durationSec}s
+                </span>
+                <span className="rounded-full border border-[#C7AD84]/50 bg-[#C7AD84]/15 px-2.5 py-0.5 font-mono-tech text-[10px] text-[#F5EAD6]">
+                  {popupVideo.providerLabel}
+                </span>
+                <span className="hidden text-[11px] text-white/60 sm:inline">{popupVideo.lightingLabel}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPopupFitMode((m) => (m === 'actual' ? 'fit' : 'actual'))}
+                  className="rounded border border-white/25 bg-white/10 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-white/20"
+                >
+                  {popupFitMode === 'actual'
+                    ? `1:1 EXACT SIZE (${popupVideo.width}×${popupVideo.height})`
+                    : 'FIT TO SCREEN'}
+                </button>
+                {popupVideo.videoUrl ? (
+                  <>
+                    <a
+                      href={popupVideo.videoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded border border-white/25 bg-white/10 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-white/20"
+                    >
+                      OPEN IN TAB
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadVideo(popupVideo.videoUrl)}
+                      className="inline-flex items-center gap-1.5 rounded bg-[#8C7758] px-3.5 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-[#756247]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>SAVE VIDEO (.MP4)</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setVideoPlaying((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded border border-white/25 bg-white/10 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-white/20"
+                    >
+                      {videoPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                      <span>{videoPlaying ? 'PAUSE' : 'PLAY'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSave3DPreviewClip()}
+                      className="inline-flex items-center gap-1.5 rounded bg-[#8C7758] px-3.5 py-1.5 text-[10.5px] font-semibold tracking-wider text-white hover:bg-[#756247]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>SAVE 3D CLIP (.WEBM)</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPopupVideo(null)}
+                  className="inline-flex items-center gap-1 rounded border border-white/30 bg-white/15 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-white hover:bg-red-500/80"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>CLOSE</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-1 overflow-auto p-6" onClick={() => setPopupVideo(null)}>
+              <div className="relative m-auto shadow-[0_24px_80px_rgba(0,0,0,0.8)]" onClick={(e) => e.stopPropagation()}>
+                {popupVideo.videoUrl ? (
+                  <video
+                    src={popupVideo.videoUrl}
+                    controls
+                    autoPlay
+                    loop
+                    playsInline
+                    style={
+                      popupFitMode === 'actual'
+                        ? {
+                            width: `${popupVideo.width}px`,
+                            height: `${popupVideo.height}px`,
+                            maxWidth: 'none',
+                            maxHeight: 'none',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            background: '#000',
+                          }
+                        : {
+                            maxWidth: '92vw',
+                            maxHeight: '82vh',
+                            width: 'auto',
+                            height: 'auto',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            background: '#000',
+                          }
+                    }
+                  />
+                ) : (
+                  <canvas
+                    ref={popupPreviewCanvasRef}
+                    style={
+                      popupFitMode === 'actual'
+                        ? {
+                            width: `${popupVideo.width}px`,
+                            height: `${popupVideo.height}px`,
+                            maxWidth: 'none',
+                            maxHeight: 'none',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            background: '#000',
+                            objectFit: 'contain',
+                          }
+                        : {
+                            maxWidth: '92vw',
+                            maxHeight: '82vh',
+                            width: 'auto',
+                            height: 'auto',
+                            borderRadius: '8px',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            background: '#000',
+                            objectFit: 'contain',
+                          }
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Auto-Opening Full-Size AI Render Lightbox Window (displays at exact chosen render dimensions!) */}
       {popupRender &&
