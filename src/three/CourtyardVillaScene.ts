@@ -4575,7 +4575,8 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
       bimId: bimBoxId, doorId: `door-ff-${side}-balcony`, doorLabel: `${side === 'west' ? 'Master Suite' : 'East Suite'} Balcony Sliders`, slidingCenter: true, curtains: true,
     });
     addGlazedBay(firstGroup, {
-      x: boxCenterX, y: H + fT, z: zNorth + 1.38, w: recessW - 0.06, h: innerSpanH - 0.04, bays: 3, bimId: bimBoxId, curtains: true,
+      x: boxCenterX, y: H + fT, z: zNorth + 1.38, w: recessW - 0.06, h: innerSpanH - 0.04, bays: 3,
+      bimId: bimBoxId, doorId: `door-ff-${side}-north-balcony`, doorLabel: `${side === 'west' ? 'Master Suite' : 'East Suite'} North Balcony Sliders`, slidingCenter: true, curtains: true,
     });
 
     for (const bz of [zSouth - 0.14, zNorth + 0.14]) {

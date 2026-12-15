@@ -623,6 +623,14 @@ export const WalkthroughSection: React.FC<Props> = ({
                 [-7.55, -2.28, -6.12, -5.82],
                 [2.28, 7.55, -6.12, -5.82],
                 [-2.38, 2.38, -5.06, -4.72],
+                [-7.18, -5.58, -4.74, -4.50],
+                [-4.18, -2.58, -4.74, -4.50],
+                [2.58, 4.18, -4.74, -4.50],
+                [5.58, 7.18, -4.74, -4.50],
+                [-7.18, -5.58, 2.81, 3.05],
+                [-4.18, -2.58, 2.81, 3.05],
+                [2.58, 4.18, 2.81, 3.05],
+                [5.58, 7.18, 2.81, 3.05],
               ];
         if (fl === 1) {
           if (!isDoorOpen('door-garage-west')) boxes.push([-7.56, -5.4, -5.94, -5.66]);
@@ -631,6 +639,11 @@ export const WalkthroughSection: React.FC<Props> = ({
           if (!isDoorOpen('door-atrium-courtyard-slider')) boxes.push([-0.82, 0.82, 1.68, 1.94]);
           if (!isDoorOpen('door-west-lounge-slider')) boxes.push([-5.08, -3.88, 3.48, 3.72]);
           if (!isDoorOpen('door-east-lounge-slider')) boxes.push([3.52, 5.18, 3.48, 3.72]);
+        } else {
+          if (!isDoorOpen('door-ff-west-north-balcony')) boxes.push([-5.58, -4.18, -4.74, -4.50]);
+          if (!isDoorOpen('door-ff-east-north-balcony')) boxes.push([4.18, 5.58, -4.74, -4.50]);
+          if (!isDoorOpen('door-ff-west-balcony')) boxes.push([-5.58, -4.18, 2.81, 3.05]);
+          if (!isDoorOpen('door-ff-east-balcony')) boxes.push([4.18, 5.58, 2.81, 3.05]);
         }
         let x = px;
         let z = pz;
