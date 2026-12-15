@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-parchment: #F6F3EC;
+    --bg-card: #FFFFFF;
+    --bg-subtle: #EDE8DC;
+    --ink-primary: #1C1B18;
+    --ink-muted: #6F6A5F;
+    --accent-bronze: #8C7758;
+    --accent-bronze-dark: #6E5C42;
+    --hairline: #DED7C8;
+  }
+
+  html,
+  body {
+    background-color: var(--bg-parchment);
+    color: var(--ink-primary);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+  }
+}
+
+.font-serif-display {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* Architectural hairline drafting grid background */
+.drafting-grid {
+  background-color: #F6F3EC;
+  background-image:
+    linear-gradient(to right, rgba(140, 119, 88, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(140, 119, 88, 0.08) 1px, transparent 1px),
+    linear-gradient(to right, rgba(140, 119, 88, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(140, 119, 88, 0.16) 1px, transparent 1px);
+  background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
+}
+
+/* Horizontal showcase scrollbar polish */
+.horizontal-track::-webkit-scrollbar {
+  height: 6px;
+}
+.horizontal-track::-webkit-scrollbar-track {
+  background: #EDE8DC;
+}
+.horizontal-track::-webkit-scrollbar-thumb {
+  background: #8C7758;
+  border-radius: 9999px;
+}

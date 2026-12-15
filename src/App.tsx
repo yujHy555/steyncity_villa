@@ -1,0 +1,401 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Menu, Upload, Volume2, VolumeX, X } from 'lucide-react';
+import { COURTYARD_VILLA_MANIFEST } from './data/courtyardVillaManifest';
+import { ambientAudio } from './services/ambientAudioEngine';
+import { OverviewSection } from './components/OverviewSection';
+import { FloorPlansSection } from './components/FloorPlansSection';
+import { ElevationsSection } from './components/ElevationsSection';
+import { Inspector3DSection } from './components/Inspector3DSection';
+import { WalkthroughSection } from './components/WalkthroughSection';
+import { RenderStudioSection } from './components/RenderStudioSection';
+import { EnquireSection } from './components/EnquireSection';
+import type { ZoneMaterialsState } from './three/CourtyardVillaScene';
+import type { ArchPlanShowcaseManifest, Captured3DCameraShot, MaterialSwatch, MaterialZoneId, SectionId } from './types/showcase';
+
+const SECTIONS: { id: SectionId; num: string; label: string }[] = [
+  { id: 'overview', num: '01', label: 'OVERVIEW' },
+  { id: 'floor-plans', num: '02', label: 'FLOOR PLANS' },
+  { id: 'elevations', num: '03', label: 'ELEVATIONS' },
+  { id: 'inspector-3d', num: '04', label: '3D INSPECTOR' },
+  { id: 'walkthrough', num: '05', label: 'WALKTHROUGH' },
+  { id: 'render-studio', num: '06', label: 'AI RENDER STUDIO' },
+  { id: 'enquire', num: '07', label: 'ENQUIRE' },
+];
+
+export function App() {
+  const [manifest, setManifest] = useState<ArchPlanShowcaseManifest>(COURTYARD_VILLA_MANIFEST);
+  const [activeIndex, setActiveIndex] = useState(0);
+  // Tracks which horizontal section has finished its 520ms GPU slide transition so heavy WebGL/AI tabs NEVER stutter the slide!
+  const [settledIndex, setSettledIndex] = useState(0);
+  const [mountedHeavy, setMountedHeavy] = useState<{ inspector: boolean; walkthrough: boolean; studio: boolean }>({
+    inspector: false,
+    walkthrough: false,
+    studio: false,
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const [geminiKey, setGeminiKey] = useState(
+    () => localStorage.getItem('archplan_web_gemini_key') || (viteEnv?.VITE_GEMINI_API_KEY ?? ''),
+  );
+  const [falKey, setFalKey] = useState(
+    () => localStorage.getItem('archplan_web_fal_key') || (viteEnv?.VITE_FAL_API_KEY ?? ''),
+  );
+  const [capturedCameraShot, setCapturedCameraShot] = useState<Captured3DCameraShot | null>(null);
+  const [savedCameraShots, setSavedCameraShots] = useState<Captured3DCameraShot[]>([]);
+  const [autoRenderNonce, setAutoRenderNonce] = useState(0);
+  const [ambientOn, setAmbientOn] = useState(() => ambientAudio.getState().enabled);
+
+  useEffect(() => ambientAudio.subscribe((st) => setAmbientOn(st.enabled)), []);
+
+  const manifestInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Load client override manifest if deployed inside `public/project-manifest.json`
+  useEffect(() => {
+    fetch('/project-manifest.json')
+      .then((r) =>
+        r.ok && r.headers.get('content-type')?.includes('application/json') ? r.json() : null,
+      )
+      .then((data: ArchPlanShowcaseManifest | null) => {
+        if (data?.property?.title && data?.slides?.length) {
+          setManifest(data);
+        }
+      })
+      .catch(() => {
+        // Default Courtyard Villa manifest remains active
+      });
+  }, []);
+
+  const defaultMaterialsMap = useMemo<ZoneMaterialsState>(() => {
+    const byId = new Map(manifest.materials.map((m) => [m.id, m]));
+    const fallback = manifest.materials[0];
+    return {
+      terrace: byId.get(manifest.defaultZoneMaterials.terrace) ?? fallback,
+      'stone-piers': byId.get(manifest.defaultZoneMaterials['stone-piers']) ?? fallback,
+      'timber-soffit': byId.get(manifest.defaultZoneMaterials['timber-soffit']) ?? fallback,
+      'facade-plaster': byId.get(manifest.defaultZoneMaterials['facade-plaster']) ?? fallback,
+      'metal-frames': byId.get(manifest.defaultZoneMaterials['metal-frames']) ?? fallback,
+    };
+  }, [manifest]);
+
+  const [zoneMaterials, setZoneMaterials] = useState<ZoneMaterialsState>(defaultMaterialsMap);
+  useEffect(() => {
+    setZoneMaterials(defaultMaterialsMap);
+  }, [defaultMaterialsMap]);
+
+  const handleUpdateZoneMaterial = (zone: MaterialZoneId, swatch: MaterialSwatch) => {
+    setZoneMaterials((prev) => ({ ...prev, [zone]: swatch }));
+  };
+
+  const scrollToSection = (index: number) => {
+    const clamped = Math.max(0, Math.min(SECTIONS.length - 1, index));
+    setActiveIndex(clamped);
+  };
+
+  // Defer mounting/activating heavy WebGL & AI panels until AFTER the 520ms horizontal slide completes smoothly!
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSettledIndex(activeIndex);
+      if (activeIndex === 3) setMountedHeavy((p) => (p.inspector ? p : { ...p, inspector: true }));
+      if (activeIndex === 4) setMountedHeavy((p) => (p.walkthrough ? p : { ...p, walkthrough: true }));
+      if (activeIndex === 5) setMountedHeavy((p) => (p.studio ? p : { ...p, studio: true }));
+    }, 540);
+    return () => window.clearTimeout(timer);
+  }, [activeIndex]);
+
+  // Keyboard arrow navigation between horizontal sections (when not typing in inputs)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || activeIndex === 4) return;
+      if (e.key === 'PageDown') {
+        e.preventDefault();
+        scrollToSection(activeIndex + 1);
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        scrollToSection(activeIndex - 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeIndex]);
+
+  const handleUploadManifest = async (file: File) => {
+    try {
+      const txt = await file.text();
+      const parsed = JSON.parse(txt) as ArchPlanShowcaseManifest;
+      if (parsed?.property?.title && parsed?.slides?.length) {
+        setManifest(parsed);
+        scrollToSection(0);
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  };
+
+  const handleUpdateKeys = (g: string, f: string) => {
+    setGeminiKey(g);
+    setFalKey(f);
+    localStorage.setItem('archplan_web_gemini_key', g);
+    localStorage.setItem('archplan_web_fal_key', f);
+  };
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F6F3EC] text-[#1C1B18]">
+      {/* Luxury Architectural Sticky Header matching Steyn City Mockup */}
+      <header className="z-30 flex-shrink-0 border-b border-[#DED7C8] bg-[#FAF8F3]">
+        <div className="flex items-center justify-between px-4 py-3 sm:px-8">
+          {/* Left: Burger + Estate Links */}
+          <div className="flex items-center gap-5">
+            <button
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="rounded p-1.5 text-[#1C1B18] hover:bg-[#EDE8DC]"
+              aria-label="Open menu"
+            >
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
+            <nav className="hidden md:flex items-center gap-4 text-[11px] font-medium tracking-[0.18em] text-[#4B473E]">
+              {manifest.brand.navLinks.map((link, idx) => (
+                <React.Fragment key={link}>
+                  {idx > 0 && <span className="text-[#BFB5A2]">•</span>}
+                  <button
+                    onClick={() => scrollToSection(idx)}
+                    className="transition hover:text-[#8C7758]"
+                  >
+                    {link}
+                  </button>
+                </React.Fragment>
+              ))}
+            </nav>
+          </div>
+
+          {/* Center Crest + Estate Wordmark */}
+          <button
+            onClick={() => scrollToSection(0)}
+            className="flex items-center gap-2.5 text-center transition hover:opacity-80"
+          >
+            <svg viewBox="0 0 36 40" className="h-7 w-7 text-[#8C7758]" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <polygon points="18,2 33,10 33,30 18,38 3,30 3,10" />
+              <polygon points="18,8 27,13 27,27 18,32 9,27 9,13" strokeOpacity="0.55" />
+              <path d="M18 13v14M13 18h10" strokeWidth="1.4" />
+            </svg>
+            <span className="font-serif-display text-xl font-semibold tracking-[0.22em] text-[#1C1B18] sm:text-2xl">
+              {manifest.brand.estateName}
+            </span>
+          </button>
+
+          {/* Right: Global Ambient Audio + Load Desktop Export + Book Private Viewing CTA */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="web-global-ambient-audio-btn"
+              onClick={() => ambientAudio.toggle()}
+              title="Toggle Nature & Neighbourhood Ambient Soundscape (birds, gentle wind in trees, distant traffic & dog)"
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-2 text-[10px] font-semibold tracking-[0.14em] transition ${
+                ambientOn
+                  ? 'border-[#8C7758] bg-[#8C7758]/15 text-[#1C1B18]'
+                  : 'border-[#DED7C8] bg-white text-[#5A554B] hover:border-[#8C7758]'
+              }`}
+            >
+              {ambientOn ? <Volume2 className="h-3.5 w-3.5 text-[#8C7758]" /> : <VolumeX className="h-3.5 w-3.5 text-[#8C7758]" />}
+              <span>{ambientOn ? 'AUDIO ON' : 'AUDIO OFF'}</span>
+            </button>
+            <input
+              ref={manifestInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleUploadManifest(file);
+              }}
+            />
+            <button
+              onClick={() => manifestInputRef.current?.click()}
+              title="Load client showcase JSON exported from ArchPlan AI Studio"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded border border-[#DED7C8] bg-white px-3 py-2 text-[10px] font-medium tracking-[0.14em] text-[#5A554B] transition hover:border-[#8C7758]"
+            >
+              <Upload className="h-3 w-3 text-[#8C7758]" />
+              <span>LOAD EXPORT</span>
+            </button>
+            <button
+              onClick={() => scrollToSection(6)}
+              className="rounded bg-[#8C7758] px-4 py-2 text-[11px] font-semibold tracking-[0.16em] text-white shadow-xs transition hover:bg-[#6E5C42]"
+            >
+              {manifest.brand.ctaLabel}
+            </button>
+          </div>
+        </div>
+
+        {/* Horizontal Section Numbered Rail matching Mockup */}
+        <div className="flex items-center justify-between border-t border-[#EAE4D7] bg-[#F6F3EC] px-4 sm:px-8">
+          <button
+            onClick={() => scrollToSection(activeIndex - 1)}
+            disabled={activeIndex === 0}
+            className="hidden sm:flex h-8 w-8 items-center justify-center rounded text-[#6F6A5F] hover:text-[#1C1B18] disabled:opacity-30"
+            aria-label="Previous section"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+
+          <nav className="flex flex-1 items-center justify-start gap-2 overflow-x-auto py-2 sm:justify-center sm:gap-5">
+            {SECTIONS.map((sec, i) => {
+              const active = i === activeIndex;
+              return (
+                <React.Fragment key={sec.id}>
+                  {i > 0 && <span className="hidden lg:inline text-[#BFB5A2]">•</span>}
+                  <button
+                    onClick={() => scrollToSection(i)}
+                    className={`flex-shrink-0 border-b-2 pb-1 text-[11px] tracking-[0.16em] transition ${
+                      active
+                        ? 'border-[#8C7758] font-semibold text-[#1C1B18]'
+                        : 'border-transparent font-normal text-[#6F6A5F] hover:text-[#1C1B18]'
+                    }`}
+                  >
+                    <span className="text-[#8C7758]">{sec.num}</span> {sec.label}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+
+          <button
+            onClick={() => scrollToSection(activeIndex + 1)}
+            disabled={activeIndex === SECTIONS.length - 1}
+            className="hidden sm:flex h-8 w-8 items-center justify-center rounded text-[#6F6A5F] hover:text-[#1C1B18] disabled:opacity-30"
+            aria-label="Next section"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        {mobileMenuOpen && (
+          <div className="border-t border-[#DED7C8] bg-white px-6 py-4 text-xs shadow-md">
+            <div className="flex flex-wrap gap-3">
+              {SECTIONS.map((s, i) => (
+                <button
+                  key={s.id}
+                  onClick={() => {
+                    scrollToSection(i);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="rounded border border-[#DED7C8] px-3 py-1.5 font-medium tracking-wider hover:border-[#8C7758]"
+                >
+                  {s.num} {s.label}
+                </button>
+              ))}
+              <button
+                onClick={() => {
+                  manifestInputRef.current?.click();
+                  setMobileMenuOpen(false);
+                }}
+                className="rounded border border-[#8C7758] px-3 py-1.5 font-medium text-[#8C7758]"
+              >
+                Import ArchPlan Export JSON
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Main GPU-Composited Silky Smooth 7-Panel Viewport (zero scroll-snap hooks!) */}
+      <main className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className="flex h-full w-full"
+          style={{
+            transform: `translate3d(-${activeIndex * 100}%, 0, 0)`,
+            transition: 'transform 520ms cubic-bezier(0.22, 1, 0.36, 1)',
+            willChange: 'transform',
+          }}
+        >
+        <div className="h-full w-full flex-shrink-0">
+          <OverviewSection manifest={manifest} onExploreDetails={() => scrollToSection(1)} />
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          <FloorPlansSection
+            manifest={manifest}
+            onJumpToWalkthrough={() => scrollToSection(4)}
+            onJumpToEnquire={() => scrollToSection(6)}
+          />
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          <ElevationsSection manifest={manifest} />
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          {mountedHeavy.inspector ? (
+            <Inspector3DSection
+              manifest={manifest}
+              zoneMaterials={zoneMaterials}
+              isActive={activeIndex === 3 && settledIndex === 3}
+              onUpdateZoneMaterial={handleUpdateZoneMaterial}
+              savedShots={savedCameraShots}
+              onSaveCameraShot={(shot) => {
+                setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
+                setCapturedCameraShot(shot);
+              }}
+              onRemoveSavedShot={(id) => {
+                setSavedCameraShots((prev) => prev.filter((s) => s.id !== id));
+              }}
+              onSendCameraShotToAiStudio={(shot, autoRender = true) => {
+                setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
+                setCapturedCameraShot(shot);
+                if (autoRender) setAutoRenderNonce((n) => n + 1);
+                scrollToSection(5);
+              }}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
+              INITIALIZING 3D ARCHITECTURAL INSPECTOR...
+            </div>
+          )}
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          {mountedHeavy.walkthrough ? (
+            <WalkthroughSection
+              manifest={manifest}
+              zoneMaterials={zoneMaterials}
+              isActive={activeIndex === 4 && settledIndex === 4}
+              geminiKey={geminiKey}
+              falKey={falKey}
+              onSendCameraShotToAiStudio={(shot, autoRender = false) => {
+                setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
+                setCapturedCameraShot(shot);
+                if (autoRender) setAutoRenderNonce((n) => n + 1);
+                scrollToSection(5);
+              }}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center bg-[#141310] text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">
+              PREPARING WALKTHROUGH &amp; GAME ENGINE...
+            </div>
+          )}
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          {mountedHeavy.studio ? (
+            <RenderStudioSection
+              manifest={manifest}
+              zoneMaterials={zoneMaterials}
+              geminiKey={geminiKey}
+              falKey={falKey}
+              onUpdateKeys={handleUpdateKeys}
+              capturedShot={capturedCameraShot}
+              savedShots={savedCameraShots}
+              autoRenderNonce={autoRenderNonce}
+              onSelectSavedShot={(shot) => setCapturedCameraShot(shot)}
+              onJumpToCameraMode={() => scrollToSection(3)}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
+              OPENING AI RENDER STUDIO...
+            </div>
+          )}
+        </div>
+        <div className="h-full w-full flex-shrink-0">
+          <EnquireSection manifest={manifest} />
+        </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export default App;

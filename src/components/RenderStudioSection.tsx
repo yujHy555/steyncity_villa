@@ -1,0 +1,771 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Columns2,
+  Download,
+  Film,
+  Image as ImageIcon,
+  KeyRound,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  Sparkles,
+} from 'lucide-react';
+import { generateShowcaseRender, generateShowcaseVideo, type ShowcaseAiProvider } from '../services/showcaseAiService';
+import type { ZoneMaterialsState } from '../three/CourtyardVillaScene';
+import type { ArchPlanShowcaseManifest, Captured3DCameraShot } from '../types/showcase';
+import { ResizablePanel } from './ResizablePanel';
+
+interface Props {
+  manifest: ArchPlanShowcaseManifest;
+  zoneMaterials: ZoneMaterialsState;
+  geminiKey: string;
+  falKey: string;
+  onUpdateKeys: (gemini: string, fal: string) => void;
+  capturedShot?: Captured3DCameraShot | null;
+  savedShots?: Captured3DCameraShot[];
+  autoRenderNonce?: number;
+  onSelectSavedShot?: (shot: Captured3DCameraShot) => void;
+  onJumpToCameraMode?: () => void;
+}
+
+const WEB_PROMPT_CHIPS = [
+  'Golden sunset glow & glass reflections',
+  'Warm glowing interior chandeliers',
+  'Lush olive trees & lavender',
+  'Crisp natural architectural sunlight',
+];
+
+const LIGHTING_PRESETS = [
+  'Golden Hour / Dusk',
+  'Bright Daylight',
+  'Night Architectural',
+  'Overcast Dawn',
+  'Sunset Glow',
+];
+
+const STYLE_PRESETS = [
+  'Photoreal Architectural Photography',
+  'Editorial Luxury Magazine',
+  'Warm Mediterranean Twilight',
+  'Crisp Minimalist Daylight',
+];
+
+const WEB_IMAGE_RESOLUTIONS = [
+  { id: '1280x720', label: 'HD 720p (1280 × 720 · 16:9)', width: 1280, height: 720 },
+  { id: '1920x1080', label: 'Full HD 1080p (1920 × 1080 · 16:9)', width: 1920, height: 1080 },
+  { id: '2560x1440', label: '2K QHD (2560 × 1440 · 16:9)', width: 2560, height: 1440 },
+  { id: '3840x2160', label: '4K UHD (3840 × 2160 · 16:9)', width: 3840, height: 2160 },
+  { id: '1024x1024', label: 'Square (1024 × 1024 · 1:1)', width: 1024, height: 1024 },
+  { id: '1080x1920', label: 'Vertical Story (1080 × 1920 · 9:16)', width: 1080, height: 1920 },
+];
+
+const WEB_VIDEO_RESOLUTIONS: { id: string; label: string; width: number; height: number; aspectRatio: '16:9' | '1:1' | '9:16' }[] = [
+  { id: '1280x720', label: '720p HD Video (1280 × 720 · 16:9)', width: 1280, height: 720, aspectRatio: '16:9' },
+  { id: '1920x1080', label: '1080p Full HD (1920 × 1080 · 16:9)', width: 1920, height: 1080, aspectRatio: '16:9' },
+  { id: '1080x1080', label: 'Square Social (1080 × 1080 · 1:1)', width: 1080, height: 1080, aspectRatio: '1:1' },
+  { id: '1080x1920', label: 'Vertical Reel (1080 × 1920 · 9:16)', width: 1080, height: 1920, aspectRatio: '9:16' },
+];
+
+export const RenderStudioSection: React.FC<Props> = ({
+  manifest,
+  zoneMaterials,
+  geminiKey,
+  falKey,
+  onUpdateKeys,
+  capturedShot,
+  savedShots = [],
+  autoRenderNonce = 0,
+  onSelectSavedShot,
+  onJumpToCameraMode,
+}) => {
+  const viewpoints = manifest.renderStudio.viewpoints;
+  const [outputMode, setOutputMode] = useState<'still' | 'video'>('still');
+  const [aiEngine, setAiEngine] = useState<ShowcaseAiProvider>('nano-banana');
+  const [imageResId, setImageResId] = useState<string>('1920x1080');
+  const [videoResId, setVideoResId] = useState<string>('1920x1080');
+  const [use3dCapture, setUse3dCapture] = useState(false);
+
+  const activeImageRes = WEB_IMAGE_RESOLUTIONS.find((r) => r.id === imageResId) ?? WEB_IMAGE_RESOLUTIONS[1];
+  const activeVideoRes = WEB_VIDEO_RESOLUTIONS.find((r) => r.id === videoResId) ?? WEB_VIDEO_RESOLUTIONS[1];
+  const [selectedViewpointId, setSelectedViewpointId] = useState(viewpoints[0]?.id ?? 'rear-poolside');
+  const [selectedLighting, setSelectedLighting] = useState(LIGHTING_PRESETS[0]);
+  const [selectedStyle, setSelectedStyle] = useState(STYLE_PRESETS[0]);
+  const [materialStyle, setMaterialStyle] = useState(
+    `${zoneMaterials['timber-soffit'].name} & ${zoneMaterials['stone-piers'].name}`,
+  );
+  const [customPrompt, setCustomPrompt] = useState('');
+  const [sliderPct, setSliderPct] = useState(50);
+  const [zoom, setZoom] = useState(1);
+  const [beforeUrl, setBeforeUrl] = useState<string>(viewpoints[0]?.dayUrl ?? manifest.slides[0]?.imageUrl);
+  const [renderedUrl, setRenderedUrl] = useState<string>(viewpoints[0]?.duskUrl ?? manifest.slides[1]?.imageUrl);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [videoBlend, setVideoBlend] = useState(0);
+  const [isRendering, setIsRendering] = useState(false);
+  const [statusNote, setStatusNote] = useState<string>('Frame any angle in 04 / 3D Inspector Camera Mode or choose a preset below.');
+  const [showKeyModal, setShowKeyModal] = useState(false);
+
+  const latestShotRef = useRef<Captured3DCameraShot | null>(capturedShot ?? null);
+  latestShotRef.current = capturedShot ?? null;
+  const renderSeqRef = useRef(0);
+  const lastAutoNonceRef = useRef(0);
+
+  const activeVp = viewpoints.find((v) => v.id === selectedViewpointId) ?? viewpoints[0];
+
+  const playRealityWipe = () => {
+    setSliderPct(90);
+    let step = 0;
+    const total = 22;
+    const timer = window.setInterval(() => {
+      step++;
+      const t = step / total;
+      const eased = 1 - Math.pow(1 - t, 3);
+      setSliderPct(Math.round(90 - eased * 52));
+      if (step >= total) window.clearInterval(timer);
+    }, 28);
+  };
+
+  // Auto-load exact 3D/Game snapshot sent from 04 / 3D Inspector or 05 / Game Mode!
+  useEffect(() => {
+    if (!capturedShot) return;
+    // Invalidate any stale in-flight older render so the new snapshot is ALWAYS current!
+    renderSeqRef.current++;
+    setIsRendering(false);
+    setUse3dCapture(true);
+    setOutputMode(capturedShot.mode);
+    setBeforeUrl(capturedShot.beautyDataUrl);
+    setRenderedUrl(capturedShot.beautyDataUrl);
+    setVideoUrl(null);
+    setVideoPlaying(false);
+    setSliderPct(50);
+    // Clear stale custom prompt from previous viewpoints so backyard cues never bleed onto front street shots
+    setCustomPrompt('');
+    setSelectedLighting(capturedShot.lighting === 'dusk' ? 'Golden Hour / Dusk' : 'Bright Daylight');
+    setStatusNote(
+      `Loaded exact current snapshot "${capturedShot.label}" (${capturedShot.focalLengthMm}mm • ${capturedShot.aspectRatio} • ${capturedShot.cameraHeightM.toFixed(1)}m H) — ready to render in photoreal!`,
+    );
+  }, [capturedShot]);
+
+  // Auto-render immediately ONLY when autoRenderNonce increments (from "TAKE TO REALITY →")!
+  useEffect(() => {
+    if (!autoRenderNonce || autoRenderNonce === lastAutoNonceRef.current || !capturedShot) return;
+    lastAutoNonceRef.current = autoRenderNonce;
+    if (capturedShot.mode === 'video') {
+      void handleRenderVideo(capturedShot);
+    } else {
+      void handleRenderStill(capturedShot);
+    }
+  }, [autoRenderNonce, capturedShot]);
+
+  // Smooth preview playback between Start & End 3D keyframes when in local Video Preview mode
+  useEffect(() => {
+    if (!videoPlaying || videoUrl) return;
+    const id = window.setInterval(() => {
+      setVideoBlend((prev) => (prev >= 1 ? 0 : Number((prev + 0.025).toFixed(3))));
+    }, 65);
+    return () => window.clearInterval(id);
+  }, [videoPlaying, videoUrl]);
+
+  const handleRenderStill = async (shotOverride?: Captured3DCameraShot | null) => {
+    const activeShot = shotOverride ?? (use3dCapture ? latestShotRef.current : null);
+    const reqId = ++renderSeqRef.current;
+    setIsRendering(true);
+    if (activeShot) {
+      setBeforeUrl(activeShot.beautyDataUrl);
+    }
+    setStatusNote(
+      activeShot
+        ? `Rendering ${activeImageRes.width}×${activeImageRes.height} 1:1 camera-locked photoreal AI view (${activeShot.label})…`
+        : `Generating camera-locked ${activeImageRes.width}×${activeImageRes.height} architectural visualization...`,
+    );
+    try {
+      const materialSummary = `${materialStyle}; Terrace: ${zoneMaterials.terrace.name}; Soffit: ${zoneMaterials['timber-soffit'].name}; Stone: ${zoneMaterials['stone-piers'].name}; Frames: ${zoneMaterials['metal-frames'].name}`;
+      const res = await generateShowcaseRender(manifest, {
+        viewpointId: selectedViewpointId,
+        lighting: selectedLighting,
+        stylePreset: selectedStyle,
+        targetWidth: activeImageRes.width,
+        targetHeight: activeImageRes.height,
+        materialSummary,
+        customPrompt,
+        provider:
+          aiEngine === 'auto'
+            ? geminiKey
+              ? 'nano-banana'
+              : falKey
+                ? 'fal'
+                : 'auto'
+            : aiEngine,
+        geminiKey,
+        falKey,
+        ...(activeShot
+          ? {
+              referenceImageUrl: activeShot.beautyDataUrl,
+              normalImageUrl: activeShot.normalDataUrl,
+              cameraMeta: {
+                focalLengthMm: activeShot.focalLengthMm,
+                aspectRatio: activeShot.aspectRatio,
+                cameraHeightM: activeShot.cameraHeightM,
+              },
+            }
+          : {}),
+      });
+      // Ignore stale result if user snapped a newer camera view while this render was in flight!
+      if (reqId !== renderSeqRef.current) return;
+      setRenderedUrl(res.imageUrl);
+      if (activeShot) {
+        setBeforeUrl(activeShot.beautyDataUrl);
+      } else {
+        setBeforeUrl(activeVp.dayUrl);
+      }
+      playRealityWipe();
+      setStatusNote(
+        res.note ??
+          `Rendered (${activeImageRes.width}×${activeImageRes.height}) via ${res.providerUsed.toUpperCase()} • Exact 1:1 3D Camera Locked • Ready to Download`,
+      );
+    } catch (e) {
+      if (reqId !== renderSeqRef.current) return;
+      setStatusNote(e instanceof Error ? e.message : 'Render request failed');
+    } finally {
+      if (reqId === renderSeqRef.current) setIsRendering(false);
+    }
+  };
+
+  const handleRenderVideo = async (shotOverride?: Captured3DCameraShot | null) => {
+    const activeShot = shotOverride ?? (use3dCapture ? capturedShot : null);
+    setIsRendering(true);
+    setStatusNote(`Generating ${activeVideoRes.width}×${activeVideoRes.height} (${activeVideoRes.aspectRatio}) AI architectural video...`);
+    try {
+      const startImg = activeShot ? activeShot.beautyDataUrl : renderedUrl;
+      const prompt = [
+        `${manifest.property.title}, ${selectedStyle}, ${selectedLighting}.`,
+        `Materials: ${materialStyle}.`,
+        customPrompt.trim() ? `Client Prompt: ${customPrompt.trim()}.` : 'Smooth slow cinema drone push-in preserving exact 3D house geometry, cantilevered roofs, glazing mullions, and water ripples.',
+      ].join(' ');
+      const res = await generateShowcaseVideo({
+        prompt,
+        lighting: selectedLighting.toLowerCase().includes('dusk') || selectedLighting.toLowerCase().includes('night') ? 'dusk' : 'daylight',
+        startImageUrl: startImg,
+        aspectRatio: activeVideoRes.aspectRatio,
+        targetWidth: activeVideoRes.width,
+        targetHeight: activeVideoRes.height,
+        provider: falKey ? 'fal' : 'demo',
+        geminiKey,
+        falKey,
+      });
+      if (res.videoUrl) {
+        setVideoUrl(res.videoUrl);
+        setStatusNote(`Live ${activeVideoRes.width}×${activeVideoRes.height} AI Video generated via Fal.ai Kling! Ready to play.`);
+      } else {
+        setVideoUrl(null);
+        setVideoPlaying(true);
+        setStatusNote(
+          capturedShot?.endBeautyDataUrl
+            ? `3D Start→End Keyframe Preview (${activeVideoRes.width}×${activeVideoRes.height} · ${activeVideoRes.aspectRatio}) playing.`
+            : `3D Camera Cinema Preview (${activeVideoRes.width}×${activeVideoRes.height} · ${activeVideoRes.aspectRatio}) playing.`,
+        );
+      }
+    } catch (e) {
+      setStatusNote(e instanceof Error ? e.message : 'Video generation notice');
+    } finally {
+      setIsRendering(false);
+    }
+  };
+
+  const handleDownloadRender = () => {
+    const link = document.createElement('a');
+    link.href = renderedUrl;
+    link.download = `ArchPlan_AI_Render_${use3dCapture ? '3D_Camera' : activeVp.id}_${activeImageRes.id}_${selectedLighting.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  return (
+    <section className="relative flex h-full w-full flex-shrink-0 flex-col overflow-hidden bg-[#F6F3EC] text-[#1C1B18] lg:flex-row">
+      {/* Left Control Column (horizontally resizable & adaptive) */}
+      <ResizablePanel
+        storageKey="render-studio-left"
+        defaultWidth={385}
+        minWidth={280}
+        maxWidth={600}
+        handleSide="right"
+        className="relative flex w-full flex-col justify-between overflow-y-auto border-b border-[#DED7C8] bg-[#FAF8F3] p-5 lg:border-r lg:border-b-0 lg:p-6"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-semibold tracking-[0.14em] text-[#1C1B18]">06 / AI RENDER STUDIO</h2>
+              <p className="text-xs text-[#6F6A5F]">3D-Locked Photorealistic Stills &amp; AI Video Over Your Exact Frame</p>
+            </div>
+            <button
+              onClick={() => setShowKeyModal((v) => !v)}
+              title="Configure Live AI Provider Keys"
+              className="rounded border border-[#DED7C8] bg-white p-1.5 text-[#5A554B] hover:border-[#8C7758]"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* STILL PHOTO | AI VIDEO Mode Switch */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#DED7C8] bg-white p-1">
+            <button
+              type="button"
+              data-testid="render-mode-still"
+              onClick={() => setOutputMode('still')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded py-1.5 text-[11px] font-semibold tracking-wider transition ${
+                outputMode === 'still' ? 'bg-[#8C7758] text-white' : 'text-[#5A554B] hover:bg-[#F6F3EC]'
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5" /> STILL PHOTO
+            </button>
+            <button
+              type="button"
+              data-testid="render-mode-video"
+              onClick={() => setOutputMode('video')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded py-1.5 text-[11px] font-semibold tracking-wider transition ${
+                outputMode === 'video' ? 'bg-[#8C7758] text-white' : 'text-[#5A554B] hover:bg-[#F6F3EC]'
+              }`}
+            >
+              <Film className="h-3.5 w-3.5" /> AI VIDEO
+            </button>
+          </div>
+
+          {showKeyModal && (
+            <div className="space-y-2 rounded-lg border border-[#8C7758]/40 bg-white p-3 text-xs">
+              <div className="font-semibold text-[#1C1B18]">Optional Live Cloud AI Keys (Gemini / Fal.ai)</div>
+              <input
+                type="password"
+                value={geminiKey}
+                onChange={(e) => onUpdateKeys(e.target.value, falKey)}
+                placeholder="Gemini API Key (AIza...)"
+                className="w-full rounded border border-[#DED7C8] px-2.5 py-1.5 text-xs outline-none focus:border-[#8C7758]"
+              />
+              <input
+                type="password"
+                value={falKey}
+                onChange={(e) => onUpdateKeys(geminiKey, e.target.value)}
+                placeholder="Fal.ai Key (for Flux / Kling AI Video)"
+                className="w-full rounded border border-[#DED7C8] px-2.5 py-1.5 text-xs outline-none focus:border-[#8C7758]"
+              />
+            </div>
+          )}
+
+          {/* 3D CAMERA SNAPSHOT SOURCE CARD */}
+          <div className="rounded-lg border border-[#8C7758]/50 bg-white p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold tracking-[0.14em] text-[#8C7758]">
+                {capturedShot ? '● LIVE 3D CAMERA CAPTURE LOCKED' : '3D CAMERA CAPTURE BRIDGE'}
+              </span>
+              {onJumpToCameraMode && (
+                <button
+                  type="button"
+                  onClick={onJumpToCameraMode}
+                  className="inline-flex items-center gap-1 rounded border border-[#8C7758] px-2 py-0.5 text-[10px] font-semibold text-[#8C7758] hover:bg-[#8C7758] hover:text-white"
+                >
+                  <Camera className="h-3 w-3" /> {capturedShot ? 'Reframe 3D' : 'Open 3D Camera'}
+                </button>
+              )}
+            </div>
+            {capturedShot ? (
+              <div className="mt-2 flex items-center gap-2.5">
+                <img
+                  src={capturedShot.beautyDataUrl}
+                  alt="Captured 3D Camera"
+                  className="h-14 w-20 rounded border border-[#DED7C8] object-cover"
+                />
+                <div className="min-w-0 flex-1 text-[10.5px] text-[#4B473E]">
+                  <div className="font-semibold text-[#1C1B18] truncate">{capturedShot.label}</div>
+                  <div className="font-mono-tech text-[9.5px] text-[#8C7758]">
+                    {capturedShot.focalLengthMm}mm • {capturedShot.aspectRatio} • {capturedShot.cameraHeightM.toFixed(1)}m H
+                  </div>
+                  <label className="mt-1 inline-flex items-center gap-1.5 text-[10px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={use3dCapture}
+                      onChange={(e) => setUse3dCapture(e.target.checked)}
+                    />
+                    <span>Render over exact 3D snapshot</span>
+                  </label>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-1.5 text-[11px] text-[#6F6A5F]">
+                Go to <strong>04 / 3D Inspector → Camera Mode</strong> to frame any custom angle &amp; send it here for geometry-locked AI rendering.
+              </p>
+            )}
+          </div>
+
+          {/* PRESET VIEWPOINTS (when not using custom 3D capture) */}
+          {!use3dCapture && (
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold tracking-[0.18em] text-[#5A554B]">PRESET VIEWPOINTS</div>
+              <div className="flex flex-wrap gap-1.5">
+                {viewpoints.map((vp) => {
+                  const active = vp.id === selectedViewpointId;
+                  return (
+                    <button
+                      key={vp.id}
+                      onClick={() => {
+                        setSelectedViewpointId(vp.id);
+                        setBeforeUrl(vp.dayUrl);
+                        setRenderedUrl(
+                          selectedLighting.toLowerCase().includes('dusk') || selectedLighting.toLowerCase().includes('night')
+                            ? vp.duskUrl
+                            : selectedLighting.toLowerCase().includes('overcast')
+                              ? vp.overcastUrl
+                              : vp.dayUrl,
+                        );
+                      }}
+                      className={`rounded border px-2.5 py-1 text-[10.5px] font-medium transition ${
+                        active
+                          ? 'border-[#8C7758] bg-[#EDE6D8] text-[#1C1B18]'
+                          : 'border-[#DED7C8] bg-white text-[#5A554B] hover:border-[#8C7758]'
+                      }`}
+                    >
+                      {vp.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* AI GENERATION ENGINE (NANO BANANA / NANO BANANA PRO / FLUX) */}
+          <div className="border-t border-[#EDE8DC] pt-3">
+            <div className="mb-1.5 text-[10px] font-semibold tracking-[0.18em] text-[#5A554B]">
+              AI GENERATION ENGINE
+            </div>
+            <select
+              data-testid="web-ai-engine-select"
+              value={aiEngine}
+              onChange={(e) => setAiEngine(e.target.value as ShowcaseAiProvider)}
+              className="w-full rounded border border-[#DED7C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1C1B18] outline-none focus:border-[#8C7758]"
+            >
+              <option value="nano-banana">Nano Banana (Gemini 2.5 Flash Image)</option>
+              <option value="nano-banana-pro">Nano Banana Pro (Gemini 3 Pro Image)</option>
+              <option value="fal">Fal.ai Flux ControlNet (Depth + Normal)</option>
+              <option value="auto">Auto Best Available</option>
+            </select>
+          </div>
+
+          {/* OUTPUT RESOLUTION & VIDEO SIZE SELECTOR */}
+          <div className="border-t border-[#EDE8DC] pt-3">
+            <div className="mb-1.5 text-[10px] font-semibold tracking-[0.18em] text-[#5A554B]">
+              {outputMode === 'video' ? 'VIDEO RESOLUTION & SIZE' : 'IMAGE OUTPUT RESOLUTION'}
+            </div>
+            <select
+              data-testid="web-resolution-select"
+              value={outputMode === 'video' ? videoResId : imageResId}
+              onChange={(e) => (outputMode === 'video' ? setVideoResId(e.target.value) : setImageResId(e.target.value))}
+              className="w-full rounded border border-[#DED7C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1C1B18] outline-none focus:border-[#8C7758]"
+            >
+              {(outputMode === 'video' ? WEB_VIDEO_RESOLUTIONS : WEB_IMAGE_RESOLUTIONS).map((res) => (
+                <option key={res.id} value={res.id}>
+                  {res.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* STYLE & LIGHTING CHOICES */}
+          <div className="border-t border-[#EDE8DC] pt-3">
+            <div className="mb-1.5 text-[10px] font-semibold tracking-[0.18em] text-[#5A554B]">RENDER STYLE</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {STYLE_PRESETS.map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setSelectedStyle(st)}
+                  className={`rounded border px-2 py-1.5 text-left text-[10px] font-medium transition ${
+                    selectedStyle === st
+                      ? 'border-[#8C7758] bg-[#EDE6D8] text-[#1C1B18]'
+                      : 'border-[#DED7C8] bg-white text-[#5A554B] hover:border-[#8C7758]'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="border-t border-[#EDE8DC] pt-3">
+            <div className="mb-1.5 text-[10px] font-semibold tracking-[0.18em] text-[#5A554B]">LIGHTING &amp; ATMOSPHERE</div>
+            <div className="flex flex-wrap gap-1.5">
+              {LIGHTING_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  onClick={() => setSelectedLighting(preset)}
+                  className={`rounded border px-2.5 py-1 text-[10.5px] font-medium transition ${
+                    selectedLighting === preset
+                      ? 'border-[#8C7758] bg-[#EDE6D8] text-[#1C1B18]'
+                      : 'border-[#DED7C8] bg-white text-[#5A554B] hover:border-[#8C7758]'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* MATERIAL SYNC */}
+          <div className="border-t border-[#EDE8DC] pt-3">
+            <div className="mb-1.5 text-[10px] font-semibold tracking-[0.18em] text-[#5A554B]">
+              MATERIALS (SYNCED WITH 3D MOODBOARD)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                'Limestone & Vertical Cedar',
+                'Warm Travertine & Oak',
+                'Architectural Concrete & Bronze',
+                `${zoneMaterials['timber-soffit'].name} & ${zoneMaterials['stone-piers'].name}`,
+              ].map((mat) => (
+                <button
+                  key={mat}
+                  onClick={() => setMaterialStyle(mat)}
+                  className={`rounded border px-2 py-1 text-[10px] font-medium transition ${
+                    materialStyle === mat
+                      ? 'border-[#8C7758] bg-[#EDE6D8] text-[#1C1B18]'
+                      : 'border-[#DED7C8] bg-white text-[#5A554B] hover:border-[#8C7758]'
+                  }`}
+                >
+                  {mat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* CLIENT CUSTOM PROMPT + 1-CLICK MOOD CHIPS + RENDER ACTION */}
+          <div className="space-y-2 rounded-lg border border-[#DED7C8] bg-white p-2.5">
+            <div className="relative">
+              <textarea
+                rows={2}
+                value={customPrompt}
+                onChange={(e) => setCustomPrompt(e.target.value)}
+                placeholder="Optional lighting/mood note (e.g. 'warm golden hour sunlight, glowing interior chandeliers, crisp shadows')..."
+                className="w-full resize-none bg-transparent px-1 pr-10 text-xs outline-none placeholder:text-[#9B9488]"
+              />
+              {customPrompt.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setCustomPrompt('')}
+                  className="absolute right-0.5 top-0.5 rounded border border-[#DED7C8] bg-[#FAF8F3] px-1.5 py-0.5 text-[9px] font-semibold text-[#6E5C42] hover:bg-[#EDE6D8]"
+                  title="Clear prompt"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {WEB_PROMPT_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setCustomPrompt((prev) => (prev ? `${prev}, ${chip}` : chip))}
+                  className="rounded-full border border-[#DED7C8] bg-[#FAF8F3] px-2 py-0.5 text-[9.5px] font-medium text-[#6E5C42] hover:border-[#8C7758]"
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="web-ai-render-btn"
+              onClick={() => (outputMode === 'still' ? void handleRenderStill() : void handleRenderVideo())}
+              disabled={isRendering}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-[#8C7758] px-3 py-2.5 text-[11px] font-semibold tracking-wider text-white transition hover:bg-[#6E5C42] disabled:opacity-60"
+            >
+              {outputMode === 'still' ? <Sparkles className="h-3.5 w-3.5" /> : <Film className="h-3.5 w-3.5" />}
+              <span>
+                {isRendering
+                  ? outputMode === 'still'
+                    ? 'RENDERING OVER 3D SCENE...'
+                    : 'GENERATING AI VIDEO...'
+                  : outputMode === 'still'
+                    ? 'RENDER PHOTOREAL STILL'
+                    : 'GENERATE AI VIDEO'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 border-t border-[#EDE8DC] pt-3 text-[11px] text-[#6F6A5F]">{statusNote}</div>
+      </ResizablePanel>
+
+      {/* Right Viewport: Exact 3D Snapshot vs Photoreal AI Render Compare Slider (or AI Video Player) */}
+      <div className="relative min-h-[380px] flex-1 overflow-hidden bg-[#191D26]">
+        {isRendering && (
+          <div
+            data-testid="web-ai-generating-overlay"
+            className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#0d1118]/78 px-6 text-center backdrop-blur-md"
+          >
+            <div className="flex max-w-md flex-col items-center gap-4 rounded-2xl border border-[#C7AD84]/60 bg-[#141923]/95 px-8 py-6 shadow-2xl">
+              <div className="relative flex h-14 w-14 items-center justify-center">
+                <div className="absolute inset-0 animate-spin rounded-full border-4 border-[#C7AD84]/25 border-t-[#E5C585]" />
+                <Sparkles className="h-6 w-6 animate-pulse text-[#E5C585]" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-bold tracking-[0.22em] text-[#E5C585]">
+                  {outputMode === 'video' ? 'AI GENERATING CINEMA VIDEO…' : 'AI GENERATING PHOTOREAL IMAGE…'}
+                </div>
+                <div className="text-xs text-white/80">{statusNote}</div>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                <div className="h-full w-2/3 animate-pulse rounded-full bg-gradient-to-r from-[#8C7758] via-[#E5C585] to-[#8C7758]" />
+              </div>
+              <div className="font-mono-tech text-[10px] tracking-wider text-white/55">
+                ENGINE: {aiEngine.toUpperCase()} • {outputMode === 'video' ? activeVideoRes.id : activeImageRes.id} • 1:1 3D LOCK ACTIVE
+              </div>
+            </div>
+          </div>
+        )}
+        {outputMode === 'video' ? (
+          <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#12161F]">
+            {videoUrl ? (
+              <video src={videoUrl} controls autoPlay loop className="h-full w-full object-contain" />
+            ) : (
+              <div className="relative h-full w-full overflow-hidden">
+                <img
+                  src={renderedUrl}
+                  alt="AI Video Start Frame"
+                  className="absolute inset-0 h-full w-full object-cover transition-transform duration-150"
+                  style={{
+                    transform: `scale(${1 + videoBlend * 0.08}) translateX(${(videoBlend - 0.5) * -2.5}%)`,
+                    opacity: capturedShot?.endBeautyDataUrl ? 1 - videoBlend : 1,
+                  }}
+                />
+                {capturedShot?.endBeautyDataUrl && (
+                  <img
+                    src={capturedShot.endBeautyDataUrl}
+                    alt="AI Video End Frame"
+                    className="absolute inset-0 h-full w-full object-cover transition-transform duration-150"
+                    style={{
+                      transform: `scale(${1.08 - videoBlend * 0.08})`,
+                      opacity: videoBlend,
+                    }}
+                  />
+                )}
+                <div className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs text-white backdrop-blur-md">
+                  <button
+                    type="button"
+                    onClick={() => setVideoPlaying((v) => !v)}
+                    className="inline-flex items-center gap-1.5 font-semibold text-[#F5EAD6]"
+                  >
+                    {videoPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                    <span>{videoPlaying ? 'PAUSE PREVIEW' : 'PLAY 3D VIDEO PREVIEW'}</span>
+                  </button>
+                  <span className="font-mono-tech text-[10px] text-white/70">
+                    {capturedShot?.endBeautyDataUrl ? 'START → END 3D KEYFRAMES' : '3D CAMERA PUSH-IN'} • {Math.round(videoBlend * 100)}%
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* RIGHT SIDE (AFTER): Photorealistic AI Render */}
+            <img
+              src={renderedUrl}
+              alt="Photorealistic AI Render"
+              className="h-full w-full object-cover transition-transform duration-300"
+              style={{ transform: `scale(${zoom})` }}
+            />
+
+            {/* LEFT SIDE (BEFORE): Exact 3D Viewport Snapshot (pixel-aligned even when sidebar is resized!) */}
+            <div
+              className="pointer-events-none absolute inset-0 overflow-hidden bg-[#191D26]"
+              style={{ clipPath: `inset(0 ${100 - sliderPct}% 0 0)` }}
+            >
+              <img
+                src={use3dCapture && capturedShot ? capturedShot.beautyDataUrl : beforeUrl}
+                alt="3D Viewport Snapshot"
+                className="h-full w-full object-cover transition-transform duration-300"
+                style={{
+                  transform: `scale(${zoom})`,
+                  ...(use3dCapture ? {} : { filter: 'grayscale(85%) contrast(150%) brightness(115%)' }),
+                }}
+              />
+            </div>
+
+            {/* Draggable Split Bar & Circle Handle */}
+            <div
+              className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-white shadow-[0_0_12px_rgba(0,0,0,0.55)]"
+              style={{ left: `${sliderPct}%` }}
+            >
+              <div className="absolute top-1/2 -left-4 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[#DED7C8] bg-white text-xs font-bold text-[#1C1B18] shadow-md">
+                &lt;&gt;
+              </div>
+            </div>
+
+            <input
+              type="range"
+              min={5}
+              max={95}
+              value={sliderPct}
+              onChange={(e) => setSliderPct(Number(e.target.value))}
+              aria-label="Compare 3D Viewport Snapshot and Photoreal AI Render"
+              className="absolute inset-0 z-20 h-full w-full cursor-ew-resize opacity-0"
+            />
+
+            {/* Clear Top Labels: BEFORE (3D Viewport Snapshot) vs AFTER (Photoreal AI Render) */}
+            <div className="pointer-events-none absolute top-4 left-4 z-10 rounded-full border border-white/25 bg-black/70 px-3 py-1 text-[10px] font-semibold tracking-[0.14em] text-white backdrop-blur-xs">
+              {use3dCapture && capturedShot
+                ? `BEFORE · 3D VIEWPORT SNAPSHOT (${capturedShot.focalLengthMm}mm)`
+                : 'BEFORE · BASE 3D ARCHITECTURE'}
+            </div>
+            <div className="pointer-events-none absolute top-4 right-4 z-10 rounded-full border border-[#C7AD84]/60 bg-black/70 px-3 py-1 text-[10px] font-semibold tracking-[0.14em] text-[#F5EAD6] backdrop-blur-xs">
+              AFTER · PHOTOREAL AI RENDER ({selectedLighting.toUpperCase()})
+            </div>
+
+            {/* Bottom Controls + Saved 3D Camera Roll Filmstrip */}
+            <div className="absolute bottom-4 left-4 z-30 flex flex-col items-start gap-2">
+              {savedShots.length > 0 && (
+                <div className="flex items-center gap-1.5 rounded-xl border border-white/25 bg-black/75 p-1.5 backdrop-blur-md">
+                  <span className="px-1 text-[9px] font-bold tracking-wider text-[#F5EAD6]">3D ROLL</span>
+                  {savedShots.map((shot) => (
+                    <button
+                      key={shot.id}
+                      type="button"
+                      onClick={() => onSelectSavedShot?.(shot)}
+                      className={`relative overflow-hidden rounded border transition ${
+                        capturedShot?.id === shot.id ? 'border-[#C7AD84] ring-1 ring-[#C7AD84]' : 'border-white/25 hover:border-white'
+                      }`}
+                    >
+                      <img src={shot.beautyDataUrl} alt={shot.label} className="h-9 w-14 object-cover" />
+                      <span className="absolute inset-x-0 bottom-0 bg-black/70 text-[8px] font-mono-tech text-white">
+                        {shot.focalLengthMm}mm
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-2 rounded-full border border-[#DED7C8] bg-white/95 px-3 py-1.5 text-[10px] font-medium text-[#1C1B18] shadow-md">
+                <Columns2 className="h-3.5 w-3.5 text-[#8C7758]" />
+                <span>DRAG SLIDER TO COMPARE 3D SNAPSHOT ↔ PHOTOREAL AI RENDER ({activeImageRes.id})</span>
+              </div>
+            </div>
+
+            <div className="absolute right-4 bottom-4 z-30 flex items-center gap-2">
+              <div className="flex items-center gap-1 rounded border border-[#DED7C8] bg-white/95 p-1 text-[#1C1B18] shadow-sm">
+                <button onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))} className="rounded p-1 hover:bg-[#EDE8DC]">
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button onClick={() => setZoom((z) => Math.max(1, Number((z - 0.1).toFixed(2))))} className="rounded p-1 hover:bg-[#EDE8DC]">
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <button
+                onClick={handleDownloadRender}
+                className="inline-flex items-center gap-1.5 rounded bg-[#1C1B18] px-3.5 py-2 text-[10.5px] font-semibold tracking-wider text-white shadow-md hover:bg-[#8C7758]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>DOWNLOAD ({activeImageRes.id})</span>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+};
