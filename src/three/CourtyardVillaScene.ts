@@ -73,6 +73,49 @@ function fetchSharedHdri(url: string): Promise<THREE.DataTexture> {
   return p;
 }
 
+let didPreloadVillaAssets = false;
+/**
+ * Silently pre-warms the compact WebP foliage billboards, compressed PBR maps, and 1K Daytime HDRI
+ * into the module cache during idle time on Section 01–03 so 3D Inspector & Game Mode open almost instantaneously!
+ */
+export function preloadCourtyardVillaAssets(): void {
+  if (didPreloadVillaAssets || typeof window === 'undefined') return;
+  didPreloadVillaAssets = true;
+  const pbrFolders = [
+    'villa-limestone',
+    'villa-cedar-slats',
+    'villa-concrete',
+    'villa-travertine',
+    'villa-charcoal-metal',
+    'villa-pool-water',
+    'villa-lawn',
+    'villa-sidewalk',
+    'villa-solar-panel',
+    'villa-rock',
+    'villa-soil',
+    'villa-asphalt',
+  ];
+  const foliageFiles = [
+    'tree-estate-tall.webp',
+    'tree-estate-wide.webp',
+    'tree-estate-olive.webp',
+    'tree-estate-oak.webp',
+    'shrub-estate-cluster.webp',
+    'groundcover-estate.webp',
+    'veldgrass-estate.webp',
+    'potted-palm-plant.webp',
+  ];
+  void fetchSharedHdri(DEFAULT_WEB_HDRI_URL).catch(() => {});
+  for (const f of foliageFiles) {
+    void fetchSharedTexture(`/assets/textures/courtyard-villa/${f}`).catch(() => {});
+  }
+  for (const folder of pbrFolders) {
+    for (const file of ['Color.jpg', 'Normal.jpg', 'Roughness.jpg']) {
+      void fetchSharedTexture(`/assets/textures/${folder}/${file}`).catch(() => {});
+    }
+  }
+}
+
 export type CutawayMode = 'ground' | 'first' | 'roof' | 'cutaway';
 export type SectionSliceAxis = 'off' | 'x' | 'y' | 'z';
 export type TerrainDisplayMode = 'grid-textured' | 'grid-only' | 'texture-only';
@@ -2122,14 +2165,14 @@ export function buildCourtyardVillaScene(
       t.minFilter = THREE.LinearMipmapLinearFilter;
       t.magFilter = THREE.LinearFilter;
     });
-  const treeTexTall = loadBillboardTreeTex('tree-estate-tall.png');
-  const treeTexWide = loadBillboardTreeTex('tree-estate-wide.png');
-  const treeTexOlive = loadBillboardTreeTex('tree-estate-olive.png');
-  const treeTexOak = loadBillboardTreeTex('tree-estate-oak.png');
-  const shrubTexCluster = loadBillboardTreeTex('shrub-estate-cluster.png');
-  const groundCoverTex = loadBillboardTreeTex('groundcover-estate.png');
-  const veldGrassTex = loadBillboardTreeTex('veldgrass-estate.png');
-  const palmTexPotted = loadBillboardTreeTex('potted-palm-plant.png');
+  const treeTexTall = loadBillboardTreeTex('tree-estate-tall.webp');
+  const treeTexWide = loadBillboardTreeTex('tree-estate-wide.webp');
+  const treeTexOlive = loadBillboardTreeTex('tree-estate-olive.webp');
+  const treeTexOak = loadBillboardTreeTex('tree-estate-oak.webp');
+  const shrubTexCluster = loadBillboardTreeTex('shrub-estate-cluster.webp');
+  const groundCoverTex = loadBillboardTreeTex('groundcover-estate.webp');
+  const veldGrassTex = loadBillboardTreeTex('veldgrass-estate.webp');
+  const palmTexPotted = loadBillboardTreeTex('potted-palm-plant.webp');
   void leafCardMats;
   void sharedLeafCardGeo;
 

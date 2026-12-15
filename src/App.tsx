@@ -1,16 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Menu, Upload, Volume2, VolumeX, X } from 'lucide-react';
 import { COURTYARD_VILLA_MANIFEST } from './data/courtyardVillaManifest';
 import { ambientAudio } from './services/ambientAudioEngine';
 import { OverviewSection } from './components/OverviewSection';
 import { FloorPlansSection } from './components/FloorPlansSection';
 import { ElevationsSection } from './components/ElevationsSection';
-import { Inspector3DSection } from './components/Inspector3DSection';
-import { WalkthroughSection } from './components/WalkthroughSection';
-import { RenderStudioSection } from './components/RenderStudioSection';
 import { EnquireSection } from './components/EnquireSection';
 import type { ZoneMaterialsState } from './three/CourtyardVillaScene';
 import type { ArchPlanShowcaseManifest, Captured3DCameraShot, MaterialSwatch, MaterialZoneId, SectionId } from './types/showcase';
+
+const loadInspectorChunk = () => import('./components/Inspector3DSection');
+const loadWalkthroughChunk = () => import('./components/WalkthroughSection');
+const loadRenderStudioChunk = () => import('./components/RenderStudioSection');
+
+const Inspector3DSection = lazy(() => loadInspectorChunk().then((m) => ({ default: m.Inspector3DSection })));
+const WalkthroughSection = lazy(() => loadWalkthroughChunk().then((m) => ({ default: m.WalkthroughSection })));
+const RenderStudioSection = lazy(() => loadRenderStudioChunk().then((m) => ({ default: m.RenderStudioSection })));
 
 const SECTIONS: { id: SectionId; num: string; label: string }[] = [
   { id: 'overview', num: '01', label: 'OVERVIEW' },
@@ -46,6 +51,26 @@ export function App() {
   const [ambientOn, setAmbientOn] = useState(() => ambientAudio.getState().enabled);
 
   useEffect(() => ambientAudio.subscribe((st) => setAmbientOn(st.enabled)), []);
+
+  // Background idle pre-warming: silently fetches Three.js chunks + compact 3.5MB 3D textures/HDRI after Overview paints!
+  useEffect(() => {
+    const startPrewarm = () => {
+      void loadInspectorChunk();
+      void loadWalkthroughChunk();
+      void import('./three/CourtyardVillaScene').then((m) => m.preloadCourtyardVillaAssets());
+    };
+    const timer = window.setTimeout(() => {
+      if ('requestIdleCallback' in window) {
+        (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(
+          startPrewarm,
+          { timeout: 2000 },
+        );
+      } else {
+        startPrewarm();
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const manifestInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -322,26 +347,34 @@ export function App() {
         </div>
         <div className="h-full w-full flex-shrink-0">
           {mountedHeavy.inspector ? (
-            <Inspector3DSection
-              manifest={manifest}
-              zoneMaterials={zoneMaterials}
-              isActive={activeIndex === 3 && settledIndex === 3}
-              onUpdateZoneMaterial={handleUpdateZoneMaterial}
-              savedShots={savedCameraShots}
-              onSaveCameraShot={(shot) => {
-                setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
-                setCapturedCameraShot(shot);
-              }}
-              onRemoveSavedShot={(id) => {
-                setSavedCameraShots((prev) => prev.filter((s) => s.id !== id));
-              }}
-              onSendCameraShotToAiStudio={(shot, autoRender = true) => {
-                setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
-                setCapturedCameraShot(shot);
-                if (autoRender) setAutoRenderNonce((n) => n + 1);
-                scrollToSection(5);
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
+                  INITIALIZING 3D ARCHITECTURAL INSPECTOR...
+                </div>
+              }
+            >
+              <Inspector3DSection
+                manifest={manifest}
+                zoneMaterials={zoneMaterials}
+                isActive={activeIndex === 3 && settledIndex === 3}
+                onUpdateZoneMaterial={handleUpdateZoneMaterial}
+                savedShots={savedCameraShots}
+                onSaveCameraShot={(shot) => {
+                  setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
+                  setCapturedCameraShot(shot);
+                }}
+                onRemoveSavedShot={(id) => {
+                  setSavedCameraShots((prev) => prev.filter((s) => s.id !== id));
+                }}
+                onSendCameraShotToAiStudio={(shot, autoRender = true) => {
+                  setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
+                  setCapturedCameraShot(shot);
+                  if (autoRender) setAutoRenderNonce((n) => n + 1);
+                  scrollToSection(5);
+                }}
+              />
+            </Suspense>
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
               INITIALIZING 3D ARCHITECTURAL INSPECTOR...
@@ -350,19 +383,27 @@ export function App() {
         </div>
         <div className="h-full w-full flex-shrink-0">
           {mountedHeavy.walkthrough ? (
-            <WalkthroughSection
-              manifest={manifest}
-              zoneMaterials={zoneMaterials}
-              isActive={activeIndex === 4 && settledIndex === 4}
-              geminiKey={geminiKey}
-              falKey={falKey}
-              onSendCameraShotToAiStudio={(shot, autoRender = false) => {
-                setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
-                setCapturedCameraShot(shot);
-                if (autoRender) setAutoRenderNonce((n) => n + 1);
-                scrollToSection(5);
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#141310] text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">
+                  PREPARING WALKTHROUGH &amp; GAME ENGINE...
+                </div>
+              }
+            >
+              <WalkthroughSection
+                manifest={manifest}
+                zoneMaterials={zoneMaterials}
+                isActive={activeIndex === 4 && settledIndex === 4}
+                geminiKey={geminiKey}
+                falKey={falKey}
+                onSendCameraShotToAiStudio={(shot, autoRender = false) => {
+                  setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
+                  setCapturedCameraShot(shot);
+                  if (autoRender) setAutoRenderNonce((n) => n + 1);
+                  scrollToSection(5);
+                }}
+              />
+            </Suspense>
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-[#141310] text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">
               PREPARING WALKTHROUGH &amp; GAME ENGINE...
@@ -371,18 +412,26 @@ export function App() {
         </div>
         <div className="h-full w-full flex-shrink-0">
           {mountedHeavy.studio ? (
-            <RenderStudioSection
-              manifest={manifest}
-              zoneMaterials={zoneMaterials}
-              geminiKey={geminiKey}
-              falKey={falKey}
-              onUpdateKeys={handleUpdateKeys}
-              capturedShot={capturedCameraShot}
-              savedShots={savedCameraShots}
-              autoRenderNonce={autoRenderNonce}
-              onSelectSavedShot={(shot) => setCapturedCameraShot(shot)}
-              onJumpToCameraMode={() => scrollToSection(3)}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
+                  OPENING AI RENDER STUDIO...
+                </div>
+              }
+            >
+              <RenderStudioSection
+                manifest={manifest}
+                zoneMaterials={zoneMaterials}
+                geminiKey={geminiKey}
+                falKey={falKey}
+                onUpdateKeys={handleUpdateKeys}
+                capturedShot={capturedCameraShot}
+                savedShots={savedCameraShots}
+                autoRenderNonce={autoRenderNonce}
+                onSelectSavedShot={(shot) => setCapturedCameraShot(shot)}
+                onJumpToCameraMode={() => scrollToSection(3)}
+              />
+            </Suspense>
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-[#F6F3EC] text-xs font-semibold tracking-[0.18em] text-[#6F6A5F]">
               OPENING AI RENDER STUDIO...
