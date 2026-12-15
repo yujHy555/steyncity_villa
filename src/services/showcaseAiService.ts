@@ -60,7 +60,7 @@ async function imageUrlToBase64(url: string): Promise<{ base64: string; mimeType
   return { mimeType: m?.[1] ?? 'image/jpeg', base64: m?.[2] ?? '' };
 }
 
-async function toFullColorSnapBase64(url: string): Promise<{ base64: string; mimeType: string }> {
+async function toFullColorSnapBase64(url: string, maxSide = 1280): Promise<{ base64: string; mimeType: string }> {
   if (typeof document === 'undefined') return imageUrlToBase64(url);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -70,7 +70,6 @@ async function toFullColorSnapBase64(url: string): Promise<{ base64: string; mim
       el.onerror = reject;
       el.src = url;
     });
-    const maxSide = 1408;
     const scale = Math.min(1, maxSide / Math.max(img.width || 1280, img.height || 720));
     const w = Math.max(256, Math.round((img.width || 1280) * scale));
     const h = Math.max(256, Math.round((img.height || 720) * scale));
@@ -81,8 +80,9 @@ async function toFullColorSnapBase64(url: string): Promise<{ base64: string; mim
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
-    const dataUrl = cv.toDataURL('image/png');
-    return { mimeType: 'image/png', base64: dataUrl.split(',')[1] ?? '' };
+    // Compact high-quality JPEG (~200KB vs 4MB PNG) so Vercel serverless body limit (4.5MB) is never hit and uploads are 10x faster!
+    const dataUrl = cv.toDataURL('image/jpeg', 0.9);
+    return { mimeType: 'image/jpeg', base64: dataUrl.split(',')[1] ?? '' };
   } catch {
     return imageUrlToBase64(url);
   }
@@ -122,38 +122,66 @@ export async function generateShowcaseRender(
   const vp = manifest.renderStudio.viewpoints.find((v) => v.id === req.viewpointId) ?? manifest.renderStudio.viewpoints[0];
   const prompt = buildShowcaseRenderPrompt(manifest, req);
 
-  // 1. Try Serverless Vercel Proxy (`/api/ai`) first if auto or keys omitted on server
-  if (req.provider === 'auto' && !req.geminiKey && !req.falKey) {
-    try {
-      const apiRes = await fetch('/api/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'render-image', prompt, referenceUrl: vp.dayUrl }),
-      });
-      if (apiRes.ok) {
-        const json = (await apiRes.json()) as { imageUrl?: string; providerUsed?: 'gemini' | 'fal' };
-        if (json.imageUrl) {
-          return { imageUrl: json.imageUrl, providerUsed: json.providerUsed ?? 'gemini', prompt };
-        }
-      }
-    } catch {
-      // Static vite preview without /api falls through gracefully to Studio Demo Preview
-    }
-  }
-
-  // 2. Direct Nano Banana / Nano Banana Pro (Google Gemini Native Image Generation)
   const wantsNano =
     req.provider === 'nano-banana' ||
     req.provider === 'nano-banana-pro' ||
     req.provider === 'gemini' ||
     req.provider === 'auto';
-  if (wantsNano && req.geminiKey?.trim()) {
-    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl);
-    const normalData = req.normalImageUrl ? await toFullColorSnapBase64(req.normalImageUrl) : null;
+  const hasClientGemini = Boolean(req.geminiKey?.trim());
+  const hasClientFal = Boolean(req.falKey?.trim());
+  const needsServerProxy =
+    req.provider !== 'demo' &&
+    ((wantsNano && !hasClientGemini && (req.provider !== 'auto' || !hasClientFal)) ||
+      (req.provider === 'fal' && !hasClientFal));
+
+  let proxyFailureNote: string | null = null;
+  let geminiFailureNote: string | null = null;
+
+  // 1. Try Serverless Vercel Proxy (`/api/ai`) whenever no browser-stored key is present for the selected engine!
+  if (needsServerProxy) {
+    try {
+      const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1280);
+      const normalData = req.normalImageUrl ? await toFullColorSnapBase64(req.normalImageUrl, 1024) : null;
+      const apiRes = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'render-image',
+          provider: req.provider,
+          prompt,
+          referenceBase64: imgData.base64,
+          mimeType: imgData.mimeType,
+          ...(normalData ? { normalBase64: normalData.base64, normalMimeType: normalData.mimeType } : {}),
+        }),
+      });
+      const contentType = apiRes.headers.get('content-type') ?? '';
+      if (apiRes.ok && contentType.includes('application/json')) {
+        const json = (await apiRes.json()) as {
+          imageUrl?: string;
+          providerUsed?: 'nano-banana' | 'nano-banana-pro' | 'gemini' | 'fal';
+          reason?: string;
+        };
+        if (json.imageUrl) {
+          return { imageUrl: json.imageUrl, providerUsed: json.providerUsed ?? 'nano-banana', prompt };
+        }
+        if (json.reason) proxyFailureNote = json.reason;
+      } else if (apiRes.status >= 400 && apiRes.status !== 404 && apiRes.status !== 405) {
+        const errTxt = (await apiRes.text().catch(() => '')).slice(0, 140);
+        proxyFailureNote = `Vercel /api/ai returned HTTP ${apiRes.status}${errTxt ? ` (${errTxt})` : ''}`;
+      }
+    } catch {
+      // Static vite preview without /api falls through gracefully to direct key / Studio Demo Preview
+    }
+  }
+
+  // 2. Direct Nano Banana / Nano Banana Pro (Google Gemini Native Image Generation)
+  if (wantsNano && hasClientGemini) {
+    const imgData = await toFullColorSnapBase64(req.referenceImageUrl ?? vp.dayUrl, 1280);
+    const normalData = req.normalImageUrl ? await toFullColorSnapBase64(req.normalImageUrl, 1024) : null;
     const modelOrder =
       req.provider === 'nano-banana-pro'
         ? ['gemini-3-pro-image-preview', 'gemini-2.5-flash-image']
-        : ['gemini-2.5-flash-image', 'gemini-2.0-flash-exp-image-generation'];
+        : ['gemini-2.5-flash-image', 'gemini-3-pro-image-preview'];
     const requestParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { inlineData: { mimeType: imgData.mimeType, data: imgData.base64 } },
       ...(normalData ? [{ inlineData: { mimeType: normalData.mimeType, data: normalData.base64 } }] : []),
@@ -167,7 +195,7 @@ export async function generateShowcaseRender(
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'x-goog-api-key': req.geminiKey.trim(),
+              'x-goog-api-key': req.geminiKey!.trim(),
             },
             body: JSON.stringify({
               contents: [{ parts: requestParts }],
@@ -190,9 +218,13 @@ export async function generateShowcaseRender(
               };
             }
           }
+          geminiFailureNote = `Gemini (${model}) responded without an image part.`;
+        } else {
+          const errTxt = (await res.text().catch(() => '')).slice(0, 140);
+          geminiFailureNote = `Gemini (${model}) returned HTTP ${res.status}${errTxt ? ` (${errTxt})` : ''}.`;
         }
-      } catch {
-        // try next model or Fal/Canvas compositor
+      } catch (e) {
+        geminiFailureNote = `Gemini network error: ${e instanceof Error ? e.message : String(e)}`;
       }
     }
   }
@@ -289,15 +321,16 @@ export async function generateShowcaseRender(
 
   try {
     const composited = await composeRelitRender(fallbackUrl, req);
+    const activeErr = falFailureNote ?? geminiFailureNote ?? proxyFailureNote;
     return {
       imageUrl: composited,
       providerUsed: 'demo',
       prompt,
-      note: falFailureNote
-        ? `⚠ ${falFailureNote} Showing local 3D filter preview instead — update your Fal.ai key (Key icon) or select Nano Banana 2.5 / 3 Pro.`
+      note: activeErr
+        ? `⚠ ${activeErr} · Showing local 3D filter preview — add your Gemini/Fal API key via the Key icon or set GEMINI_API_KEY in Vercel Environment Variables.`
         : req.referenceImageUrl
-          ? `Geometry-Locked 3D Render Preview (${req.lighting}${req.stylePreset ? ` • ${req.stylePreset}` : ''}) over your exact 3D camera shot • Add Gemini/Fal key for live cloud diffusion.`
-          : `Studio Photoreal Composite rendered (${req.lighting}) • Connect Gemini/Fal key in Key icon for bespoke cloud diffusion.`,
+          ? `Geometry-Locked 3D Render Preview (${req.lighting}${req.stylePreset ? ` • ${req.stylePreset}` : ''}) over your exact 3D camera shot • Add Gemini/Fal key via the Key icon (or GEMINI_API_KEY on Vercel) for live cloud diffusion.`
+          : `Studio Photoreal Composite rendered (${req.lighting}) • Connect Gemini/Fal key in Key icon (or GEMINI_API_KEY on Vercel) for bespoke cloud diffusion.`,
     };
   } catch {
     return {
@@ -364,8 +397,36 @@ async function composeRelitRender(imageUrl: string, req: ShowcaseRenderRequest):
 }
 
 export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<ShowcaseVideoResult> {
+  const cinemaPrompt = `Real-world live-action architectural cinema drone footage shot on ARRI Alexa (indistinguishable from real video, NOT CGI or 3D animation, natural rippling water and wind in real trees). ${req.prompt}. Keep exact architectural geometry and smooth cinema gimbal camera motion.`;
+
+  if (req.provider !== 'demo' && !req.falKey?.trim()) {
+    try {
+      const imgData = await toFullColorSnapBase64(req.startImageUrl, 1280);
+      const apiRes = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'render-video',
+          provider: req.provider,
+          prompt: cinemaPrompt,
+          referenceBase64: imgData.base64,
+          mimeType: imgData.mimeType,
+          aspectRatio: req.aspectRatio ?? '16:9',
+        }),
+      });
+      if (apiRes.ok && (apiRes.headers.get('content-type') ?? '').includes('application/json')) {
+        const json = (await apiRes.json()) as { videoUrl?: string; providerUsed?: 'fal' };
+        if (json.videoUrl) {
+          return { videoUrl: json.videoUrl, providerUsed: 'fal' };
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
   if ((req.provider === 'fal' || req.provider === 'auto') && req.falKey?.trim()) {
-    const imgData = await imageUrlToBase64(req.startImageUrl);
+    const imgData = await toFullColorSnapBase64(req.startImageUrl, 1280);
     const res = await fetch('/api/fal-sync/fal-ai/kling-video/v1.6/standard/image-to-video', {
       method: 'POST',
       headers: {
@@ -373,7 +434,7 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
         Authorization: `Key ${req.falKey.trim()}`,
       },
       body: JSON.stringify({
-        prompt: `Real-world live-action architectural cinema drone footage shot on ARRI Alexa (indistinguishable from real video, NOT CGI or 3D animation, natural rippling water and wind in real trees). ${req.prompt}. Keep exact architectural geometry and smooth cinema gimbal camera motion.`,
+        prompt: cinemaPrompt,
         image_url: `data:${imgData.mimeType};base64,${imgData.base64}`,
         duration: '5',
         aspect_ratio: req.aspectRatio ?? '16:9',

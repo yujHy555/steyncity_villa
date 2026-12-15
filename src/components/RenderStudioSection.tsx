@@ -251,7 +251,7 @@ export const RenderStudioSection: React.FC<Props> = ({
         aspectRatio: activeVideoRes.aspectRatio,
         targetWidth: activeVideoRes.width,
         targetHeight: activeVideoRes.height,
-        provider: falKey ? 'fal' : 'demo',
+        provider: falKey ? 'fal' : 'auto',
         geminiKey,
         falKey,
       });
