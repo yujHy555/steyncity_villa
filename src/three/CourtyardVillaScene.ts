@@ -3709,12 +3709,13 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
   const poolCutMaxX = poolX + poolW / 2 + coping * 0.65;
   const poolCutMinZ = poolZ - poolD / 2 - coping * 0.65;
   const poolCutMaxZ = poolZ + poolD / 2 + coping * 0.65;
+  const sidewalkSouthZ = northRoadZ1 + SIDEWALK_TOTAL_W; // -10.28 exact South edge of North concrete sidewalk
   const lotMinX = -(lotW - 0.04) / 2;
   const lotMaxX = (lotW - 0.04) / 2;
-  const lotMinZ = 0.4 - (lotD - 0.04) / 2;
+  const lotMinZ = sidewalkSouthZ + 0.004;
   const lotMaxZ = 0.4 + (lotD - 0.04) / 2;
 
-  addBox(groundGroup, lotW - 0.56, 0.56, lotD - 0.56, 0, -0.32, 0.4, soilPlinthMat, { castShadow: false });
+  addBox(groundGroup, lotW - 0.56, 0.56, Math.max(1, lotMaxZ - lotMinZ - 0.52), 0, -0.32, (lotMinZ + lotMaxZ) / 2, soilPlinthMat, { castShadow: false });
   // 4 watertight lawn strips framing the pool excavation — zero grass can EVER show through pool water or coping!
   addBox(groundGroup, lotW - 0.04, 0.06, poolCutMinZ - lotMinZ, 0, -0.01, (lotMinZ + poolCutMinZ) / 2, lawnMat, { castShadow: false });
   addBox(groundGroup, lotW - 0.04, 0.06, lotMaxZ - poolCutMaxZ, 0, -0.01, (poolCutMaxZ + lotMaxZ) / 2, lawnMat, { castShadow: false });
@@ -3730,7 +3731,7 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
   const bxL = -lotW / 2 + bwT / 2 + 0.04;
   const bxR = lotW / 2 - bwT / 2 - 0.04;
   const bzS = lotD / 2 + 0.4 - bwT / 2 - 0.04;
-  const bzN = -10.65;
+  const bzN = sidewalkSouthZ;
   const sideEndZ = bzS - bwT / 2;
   const sideLenZ = Math.max(1, sideEndZ - bzN);
   const sideCz = (bzN + sideEndZ) / 2;
@@ -3758,8 +3759,14 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
   addBox(groundGroup, 2.7, 0.16, 14.96, -0.85, 0.06, 1.48, travertineMat, { bimId: 'slab-gf-terrace' });
   addBox(groundGroup, 7.7, 0.16, 11.63, 4.35, 0.06, -0.185, travertineMat, { bimId: 'slab-gf-terrace' });
   addBox(groundGroup, 0.98, 0.16, 3.33, 7.71, 0.06, 7.295, travertineMat, { bimId: 'slab-gf-terrace' });
-  addBox(groundGroup, 6.04, 0.064, 4.71, -5.22, 0.01, -8.295, travertineMat, { bimId: 'slab-gf-terrace' });
-  addBox(groundGroup, 3.4, 0.064, 2.2, 0.5, 0.01, -9.55, travertineMat, { bimId: 'slab-gf-terrace' });
+  // Driveway Apron & Entry Plaza fit dead-flush between Sidewalk South edge (sidewalkSouthZ = -10.28) and Garage/Terrace (z = -6.00) — 0.000m overlap & ZERO Z-fighting!
+  const driveNorthZ = sidewalkSouthZ + 0.004;
+  const driveSouthZ = -6.004;
+  const driveD = Math.max(1.0, driveSouthZ - driveNorthZ);
+  addBox(groundGroup, 6.04, 0.064, driveD, -5.22, 0.01, (driveNorthZ + driveSouthZ) / 2, travertineMat, { bimId: 'slab-gf-terrace' });
+  const plazaSouthZ = -8.45;
+  const plazaD = Math.max(0.8, plazaSouthZ - driveNorthZ);
+  addBox(groundGroup, 3.4, 0.064, plazaD, 0.5, 0.01, (driveNorthZ + plazaSouthZ) / 2, travertineMat, { bimId: 'slab-gf-terrace' });
 
   const addSteppingStone = (w: number, h: number, d: number, x: number, y: number, z: number, tilesX: number, tilesZ: number) => {
     const tileW = w / (tilesX * 0.5);
