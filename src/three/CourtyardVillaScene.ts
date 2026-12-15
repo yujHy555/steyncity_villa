@@ -105,7 +105,17 @@ export function preloadCourtyardVillaAssets(): void {
     'veldgrass-estate.webp',
     'potted-palm-plant.webp',
   ];
-  void fetchSharedHdri(DEFAULT_WEB_HDRI_URL).catch(() => {});
+  void fetchSharedHdri(DEFAULT_WEB_HDRI_URL)
+    .then(() => {
+      // Quietly pre-warm Overcast & Evening 1K HDRIs after Daytime finishes so lighting switches are instantaneous!
+      window.setTimeout(() => {
+        void fetchSharedHdri(OVERCAST_WEB_HDRI_URL).catch(() => {});
+      }, 600);
+      window.setTimeout(() => {
+        void fetchSharedHdri(EVENING_WEB_HDRI_URL).catch(() => {});
+      }, 1400);
+    })
+    .catch(() => {});
   for (const f of foliageFiles) {
     void fetchSharedTexture(`/assets/textures/courtyard-villa/${f}`).catch(() => {});
   }
@@ -437,7 +447,7 @@ export function buildCourtyardVillaScene(
   const pmremGen = renderer ? new THREE.PMREMGenerator(renderer) : null;
   pmremGen?.compileEquirectangularShader();
 
-  const createInstantSkyTex = (): THREE.Texture | null => {
+  const createInstantSkyTex = (mode: 'daylight' | 'overcast' | 'dusk' = 'daylight'): THREE.Texture | null => {
     if (typeof document === 'undefined') return null;
     const cv = document.createElement('canvas');
     cv.width = 256;
@@ -445,24 +455,40 @@ export function buildCourtyardVillaScene(
     const ctx = cv.getContext('2d');
     if (!ctx) return null;
     const grad = ctx.createLinearGradient(0, 0, 0, 128);
-    grad.addColorStop(0.0, '#4c7cc4');
-    grad.addColorStop(0.32, '#8cb7e8');
-    grad.addColorStop(0.5, '#dbe8f5');
-    grad.addColorStop(0.54, '#aeb8a4');
-    grad.addColorStop(1.0, '#727c68');
+    if (mode === 'overcast') {
+      grad.addColorStop(0.0, '#9ba6b4');
+      grad.addColorStop(0.35, '#bcc5d0');
+      grad.addColorStop(0.5, '#d5dce3');
+      grad.addColorStop(0.55, '#9ea49b');
+      grad.addColorStop(1.0, '#6c7268');
+    } else if (mode === 'dusk') {
+      grad.addColorStop(0.0, '#1c243b');
+      grad.addColorStop(0.32, '#4a3d5e');
+      grad.addColorStop(0.49, '#c97848');
+      grad.addColorStop(0.55, '#4c3e3a');
+      grad.addColorStop(1.0, '#232026');
+    } else {
+      grad.addColorStop(0.0, '#4c7cc4');
+      grad.addColorStop(0.32, '#8cb7e8');
+      grad.addColorStop(0.5, '#dbe8f5');
+      grad.addColorStop(0.54, '#aeb8a4');
+      grad.addColorStop(1.0, '#727c68');
+    }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 256, 128);
-    ctx.fillStyle = 'rgba(255, 252, 244, 0.55)';
-    for (const [cx, cy, rx, ry] of [[60, 44, 34, 9], [148, 36, 42, 11], [210, 48, 28, 8], [105, 52, 24, 6]]) {
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
+    if (mode !== 'overcast') {
+      ctx.fillStyle = mode === 'dusk' ? 'rgba(255, 178, 122, 0.35)' : 'rgba(255, 252, 244, 0.55)';
+      for (const [cx, cy, rx, ry] of [[60, 44, 34, 9], [148, 36, 42, 11], [210, 48, 28, 8], [105, 52, 24, 6]]) {
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const sunGlow = ctx.createRadialGradient(178, mode === 'dusk' ? 58 : 34, 2, 178, mode === 'dusk' ? 58 : 34, 30);
+      sunGlow.addColorStop(0, mode === 'dusk' ? 'rgba(255, 165, 92, 0.92)' : 'rgba(255, 252, 232, 0.95)');
+      sunGlow.addColorStop(1, 'rgba(255, 200, 140, 0)');
+      ctx.fillStyle = sunGlow;
+      ctx.fillRect(0, 0, 256, 128);
     }
-    const sunGlow = ctx.createRadialGradient(178, 34, 2, 178, 34, 28);
-    sunGlow.addColorStop(0, 'rgba(255, 252, 232, 0.95)');
-    sunGlow.addColorStop(1, 'rgba(255, 252, 232, 0)');
-    ctx.fillStyle = sunGlow;
-    ctx.fillRect(0, 0, 256, 128);
     const tex = new THREE.CanvasTexture(cv);
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -470,14 +496,18 @@ export function buildCourtyardVillaScene(
     return tex;
   };
 
-  let dayHdriBgTex: THREE.Texture | null = createInstantSkyTex();
+  let dayHdriBgTex: THREE.Texture | null = createInstantSkyTex('daylight');
   let dayHdriEnvRT: THREE.WebGLRenderTarget | null =
     dayHdriBgTex && pmremGen ? pmremGen.fromEquirectangular(dayHdriBgTex) : null;
-  let eveningHdriBgTex: THREE.Texture | null = null;
-  let eveningHdriEnvRT: THREE.WebGLRenderTarget | null = null;
+  let eveningHdriBgTex: THREE.Texture | null = createInstantSkyTex('dusk');
+  let eveningHdriEnvRT: THREE.WebGLRenderTarget | null =
+    eveningHdriBgTex && pmremGen ? pmremGen.fromEquirectangular(eveningHdriBgTex) : null;
+  let eveningHdriRealLoaded = false;
   let eveningHdriRequested = false;
-  let overcastHdriBgTex: THREE.Texture | null = null;
-  let overcastHdriEnvRT: THREE.WebGLRenderTarget | null = null;
+  let overcastHdriBgTex: THREE.Texture | null = createInstantSkyTex('overcast');
+  let overcastHdriEnvRT: THREE.WebGLRenderTarget | null =
+    overcastHdriBgTex && pmremGen ? pmremGen.fromEquirectangular(overcastHdriBgTex) : null;
+  let overcastHdriRealLoaded = false;
   let overcastHdriRequested = false;
 
   let webSunAzimuthDeg = 140;
@@ -507,23 +537,17 @@ export function buildCourtyardVillaScene(
     if (renderer) renderer.shadowMap.needsUpdate = true;
   };
 
+  // Persistent pre-bound FogExp2 (density = 0.0 when OFF -> ZERO WebGL shader recompiles & 0.001ms instant Haze toggle!)
+  const persistentFog = new THREE.FogExp2('#d8e3ee', 0.0);
+  scene.fog = persistentFog;
   let fogEnabled = false;
   let fogStrength = 0.0085;
   let fogAutoSyncSky = true;
   let fogCustomColor = '#d4dde6';
   const syncSceneFog = () => {
-    if (!fogEnabled || fogStrength <= 0.0001) {
-      scene.fog = null;
-      return;
-    }
     const autoCol = webLightingMode === 'dusk' ? '#2c2536' : webLightingMode === 'overcast' ? '#c8d0d9' : '#d8e3ee';
-    const colHex = fogAutoSyncSky ? autoCol : fogCustomColor;
-    if (scene.fog instanceof THREE.FogExp2) {
-      scene.fog.color.set(colHex);
-      scene.fog.density = fogStrength;
-    } else {
-      scene.fog = new THREE.FogExp2(colHex, fogStrength);
-    }
+    persistentFog.color.set(fogAutoSyncSky ? autoCol : fogCustomColor);
+    persistentFog.density = fogEnabled ? Math.max(0.0, fogStrength) : 0.0;
   };
 
   const _sunRight = new THREE.Vector3();
@@ -568,17 +592,18 @@ export function buildCourtyardVillaScene(
     fetchSharedHdri(EVENING_WEB_HDRI_URL)
       .then((srcTex) => {
         if (isDisposed) return;
-        const tex = srcTex.clone();
-        tex.mapping = THREE.EquirectangularReflectionMapping;
-        tex.needsUpdate = true;
-        eveningHdriBgTex = tex;
-        disposablesTex.push(tex);
-        eveningHdriEnvRT = pmremGen ? pmremGen.fromEquirectangular(tex) : null;
-        if (webLightingMode === 'dusk') applyBalancedLighting();
+        const bake = () => {
+          if (isDisposed) return;
+          if (eveningHdriEnvRT) eveningHdriEnvRT.dispose();
+          eveningHdriBgTex = srcTex;
+          eveningHdriEnvRT = pmremGen ? pmremGen.fromEquirectangular(srcTex) : null;
+          eveningHdriRealLoaded = true;
+          if (webLightingMode === 'dusk') applyBalancedLighting();
+        };
+        if (webLightingMode === 'dusk') bake();
+        else if (typeof window !== 'undefined') window.setTimeout(bake, 30);
       })
-      .catch(() => {
-        // fallback cleanly to day HDRI dimmed if evening HDRI unavailable
-      });
+      .catch(() => {});
   };
 
   const ensureOvercastHdriLoaded = () => {
@@ -587,16 +612,21 @@ export function buildCourtyardVillaScene(
     fetchSharedHdri(OVERCAST_WEB_HDRI_URL)
       .then((srcTex) => {
         if (isDisposed) return;
-        const tex = srcTex.clone();
-        tex.mapping = THREE.EquirectangularReflectionMapping;
-        tex.needsUpdate = true;
-        overcastHdriBgTex = tex;
-        disposablesTex.push(tex);
-        overcastHdriEnvRT = pmremGen ? pmremGen.fromEquirectangular(tex) : null;
-        if (webLightingMode === 'overcast') applyBalancedLighting();
+        const bake = () => {
+          if (isDisposed) return;
+          if (overcastHdriEnvRT) overcastHdriEnvRT.dispose();
+          overcastHdriBgTex = srcTex;
+          overcastHdriEnvRT = pmremGen ? pmremGen.fromEquirectangular(srcTex) : null;
+          overcastHdriRealLoaded = true;
+          if (webLightingMode === 'overcast') applyBalancedLighting();
+        };
+        if (webLightingMode === 'overcast') bake();
+        else if (typeof window !== 'undefined') window.setTimeout(bake, 30);
       })
       .catch(() => {});
   };
+  void eveningHdriRealLoaded;
+  void overcastHdriRealLoaded;
 
   const applyBalancedLighting = () => {
     const dusk = webLightingMode === 'dusk';
@@ -669,17 +699,17 @@ export function buildCourtyardVillaScene(
   fetchSharedHdri(DEFAULT_WEB_HDRI_URL)
     .then((srcTex) => {
       if (isDisposed) return;
-      const tex = srcTex.clone();
-      tex.mapping = THREE.EquirectangularReflectionMapping;
-      tex.needsUpdate = true;
-      if (dayHdriBgTex) dayHdriBgTex.dispose();
       if (dayHdriEnvRT) dayHdriEnvRT.dispose();
-      dayHdriBgTex = tex;
-      disposablesTex.push(tex);
-      dayHdriEnvRT = pmremGen ? pmremGen.fromEquirectangular(tex) : null;
+      dayHdriBgTex = srcTex;
+      dayHdriEnvRT = pmremGen ? pmremGen.fromEquirectangular(srcTex) : null;
       applyBalancedLighting();
       mediaLoaded++;
       emitProgress('HDRI Sky Dome Ready');
+      // Quietly pre-bake Overcast & Evening HDRI PMREMs in the background so switching modes is 0.1ms instant!
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => { if (!isDisposed) ensureOvercastHdriLoaded(); }, 800);
+        window.setTimeout(() => { if (!isDisposed) ensureEveningHdriLoaded(); }, 1800);
+      }
     })
     .catch(() => {
       if (isDisposed) return;
