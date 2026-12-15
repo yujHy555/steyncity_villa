@@ -93,7 +93,6 @@ export function preloadCourtyardVillaAssets(): void {
     'villa-solar-panel',
     'villa-rock',
     'villa-soil',
-    'villa-asphalt',
   ];
   const foliageFiles = [
     'tree-estate-tall.webp',
@@ -376,7 +375,6 @@ export function buildCourtyardVillaScene(
   const solarPanelPbr = loadOrthoPbrSet(loadTrackedTex, 'villa-solar-panel');
   const rockPbr = loadOrthoPbrSet(loadTrackedTex, 'villa-rock');
   const soilPbr = loadOrthoPbrSet(loadTrackedTex, 'villa-soil');
-  const asphaltPbr = loadOrthoPbrSet(loadTrackedTex, 'villa-asphalt');
 
   const root = new THREE.Group();
   root.name = 'CourtyardVilla16x16SyncedBIM';
@@ -2937,7 +2935,7 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
 
   const grassSoilPbr = createGrassSoilGroundPbr();
   const whiteGridOnlyTex = createWhiteGridTexture();
-  void createAsphaltRoadPbr;
+  const asphaltRoadPbr = createAsphaltRoadPbr();
 
   const surroundGroundMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -3059,30 +3057,35 @@ vBillboardFade = smoothstep(${nearD}, ${farD}, bbDist);`
   roadPbrGroup.visible = true;
   siteGroup.add(roadPbrGroup);
 
-  // Real PolyHaven asphalt_track_2k PBR (Color + OpenGL Normal + Roughness) tiled seamlessly across all roads!
+  // Original Photoreal Weathered Architectural Estate Asphalt PBR (mineral aggregate, tire tracks & hairline tar seams!)
   const makeRoadMat = (repX: number, repY: number) => {
-    const mapC = asphaltPbr.map.clone();
-    const normC = asphaltPbr.normalMap.clone();
-    const roughC = asphaltPbr.roughnessMap.clone();
-    for (const t of [mapC, normC, roughC]) {
-      t.wrapS = THREE.RepeatWrapping;
-      t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repX, repY);
-      t.needsUpdate = true;
-      disposablesTex.push(t);
+    const m = asphaltRoadPbr
+      ? new THREE.MeshStandardMaterial({
+          color: '#ffffff',
+          map: asphaltRoadPbr.map.clone(),
+          bumpMap: asphaltRoadPbr.bumpMap.clone(),
+          bumpScale: 0.048,
+          roughnessMap: asphaltRoadPbr.roughnessMap.clone(),
+          roughness: 0.88,
+          metalness: 0.04,
+        })
+      : new THREE.MeshStandardMaterial({ color: '#3b3f46', roughness: 0.85 });
+    if (m.map) {
+      m.map.repeat.set(repX, repY);
+      m.map.needsUpdate = true;
+      disposablesTex.push(m.map);
     }
-    return trackMat(
-      new THREE.MeshStandardMaterial({
-        color: '#d8dbe0',
-        map: mapC,
-        normalMap: normC,
-        normalScale: new THREE.Vector2(1.05, 1.05),
-        roughnessMap: roughC,
-        roughness: 0.92,
-        metalness: 0.03,
-        envMapIntensity: 0.85,
-      }),
-    );
+    if (m.bumpMap) {
+      m.bumpMap.repeat.set(repX, repY);
+      m.bumpMap.needsUpdate = true;
+      disposablesTex.push(m.bumpMap);
+    }
+    if (m.roughnessMap) {
+      m.roughnessMap.repeat.set(repX, repY);
+      m.roughnessMap.needsUpdate = true;
+      disposablesTex.push(m.roughnessMap);
+    }
+    return trackMat(m);
   };
 
   // Real 1024x1024 Photoreal Brushed Concrete Sidewalk PBR + Precast Small-Section Curbstones (1.0m joints!)
