@@ -308,13 +308,79 @@ export const Tour360Section: React.FC<Props> = ({
     });
   }, []);
 
-  const activePanoSourceUrl = activeNode
-    ? activeNode.aiPanoUrl && compareBlend >= 0.5
-      ? activeNode.aiPanoUrl
-      : activeNode.basePanoUrl
-    : '';
-  const activeHostedKey = activeNode ? `${activeNode.id}:${activePanoSourceUrl.slice(0, 64)}` : '';
+  // Always prefer the AI-generated panorama for share links whenever one exists for the active room!
+  const activeSharePanoSource = activeNode ? activeNode.aiPanoUrl || activeNode.basePanoUrl : '';
+  const activeHostedKey = activeNode ? `${activeNode.id}:${activeSharePanoSource.slice(0, 64)}` : '';
   const activeHostedUrl = hostedPanoUrls[activeHostedKey];
+
+  const compressDataUriToJpegBase64 = async (srcUrl: string): Promise<{ base64: string; mimeType: string } | null> => {
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image load failed'));
+        el.src = srcUrl;
+      });
+      const maxW = 2048;
+      const scale = Math.min(1, maxW / Math.max(1, img.naturalWidth || maxW));
+      const w = Math.max(256, Math.round((img.naturalWidth || maxW) * scale));
+      const h = Math.max(128, Math.round((img.naturalHeight || Math.round(maxW / 2)) * scale));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      cv.getContext('2d')!.drawImage(img, 0, 0, w, h);
+      const jpegUri = cv.toDataURL('image/jpeg', 0.88);
+      const m = /^data:([^;]+);base64,(.*)$/.exec(jpegUri);
+      return m ? { mimeType: m[1], base64: m[2] } : null;
+    } catch {
+      const m = /^data:([^;]+);base64,(.*)$/.exec(srcUrl);
+      return m ? { mimeType: m[1] || 'image/jpeg', base64: m[2] } : null;
+    }
+  };
+
+  const uploadAiPanoForShare = useCallback(
+    async (nodeId: string, panoSource: string): Promise<string | undefined> => {
+      if (!panoSource) return undefined;
+      if (/^https?:\/\//i.test(panoSource)) return panoSource;
+      const key = `${nodeId}:${panoSource.slice(0, 64)}`;
+      setHostingShareLink(true);
+      try {
+        const encoded = await compressDataUriToJpegBase64(panoSource);
+        if (!encoded) return undefined;
+        const res = await fetch('/api/ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'host-pano',
+            mimeType: encoded.mimeType,
+            referenceBase64: encoded.base64,
+          }),
+        });
+        if (res.ok && (res.headers.get('content-type') ?? '').includes('application/json')) {
+          const json = (await res.json()) as { url?: string };
+          if (json.url) {
+            setHostedPanoUrls((prev) => ({ ...prev, [key]: json.url! }));
+            return json.url;
+          }
+        }
+      } catch {
+        // graceful fallback
+      } finally {
+        setHostingShareLink(false);
+      }
+      return undefined;
+    },
+    [],
+  );
+
+  // Auto-host the AI-generated panorama as soon as it finishes generating so the clickable share link ALWAYS points to the AI version!
+  useEffect(() => {
+    if (!activeNode?.aiPanoUrl) return;
+    if (/^https?:\/\//i.test(activeNode.aiPanoUrl)) return;
+    if (hostedPanoUrls[activeHostedKey]) return;
+    void uploadAiPanoForShare(activeNode.id, activeNode.aiPanoUrl);
+  }, [activeNode?.id, activeNode?.aiPanoUrl, activeHostedKey, hostedPanoUrls, uploadAiPanoForShare]);
 
   const buildShareableTourUrl = (overrideHostedUrl?: string): string => {
     const base =
@@ -327,7 +393,7 @@ export const Tour360Section: React.FC<Props> = ({
       const publicPano =
         overrideHostedUrl ||
         activeHostedUrl ||
-        (/^https?:\/\//i.test(activePanoSourceUrl) ? activePanoSourceUrl : '');
+        (/^https?:\/\//i.test(activeSharePanoSource) ? activeSharePanoSource : '');
       if (publicPano) {
         url.searchParams.set('pano', publicPano);
         url.searchParams.set('title', `${manifest.property.title} — ${activeNode.name}`);
@@ -342,52 +408,24 @@ export const Tour360Section: React.FC<Props> = ({
   };
 
   const shareableUrl = buildShareableTourUrl();
-
-  const ensureHostedAiPanoUrl = async (): Promise<string | undefined> => {
-    if (!activeNode || !activePanoSourceUrl) return undefined;
-    if (/^https?:\/\//i.test(activePanoSourceUrl)) return activePanoSourceUrl;
-    if (activeHostedUrl) return activeHostedUrl;
-    // Only upload when user has an AI-generated panorama or custom photo (base 3D rooms render directly via ?room=...)
-    if (!activeNode.aiPanoUrl && !activeNode.isCustomPhoto) return undefined;
-    setHostingShareLink(true);
-    setStatusNote('Creating permanent shareable 360° viewer link for your AI panorama…');
-    try {
-      const m = /^data:([^;]+);base64,(.*)$/.exec(activePanoSourceUrl);
-      if (!m) return undefined;
-      const res = await fetch('/api/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'host-pano',
-          mimeType: m[1] || 'image/jpeg',
-          referenceBase64: m[2],
-        }),
-      });
-      if (res.ok && (res.headers.get('content-type') ?? '').includes('application/json')) {
-        const json = (await res.json()) as { url?: string };
-        if (json.url) {
-          setHostedPanoUrls((prev) => ({ ...prev, [activeHostedKey]: json.url! }));
-          return json.url;
-        }
-      }
-    } catch {
-      // fall through cleanly
-    } finally {
-      setHostingShareLink(false);
-    }
-    return undefined;
-  };
+  const isAiShareLinkReady = Boolean(
+    activeNode?.aiPanoUrl && (activeHostedUrl || /^https?:\/\//i.test(activeNode.aiPanoUrl)),
+  );
 
   const handleCopyShareLink = async () => {
-    const hosted = await ensureHostedAiPanoUrl();
+    let hosted: string | undefined = activeHostedUrl;
+    if (!hosted && activeNode?.aiPanoUrl && !/^https?:\/\//i.test(activeNode.aiPanoUrl)) {
+      setStatusNote('Uploading your AI 360° panorama for permanent share link…');
+      hosted = await uploadAiPanoForShare(activeNode.id, activeNode.aiPanoUrl);
+    }
     const finalUrl = buildShareableTourUrl(hosted);
     try {
       await navigator.clipboard.writeText(finalUrl);
       setCopiedShareLink(true);
       setStatusNote(
-        hosted
-          ? `Copied standalone 360° AI Panorama link! Anyone clicking it opens the full-screen HTML 360° viewer directly.`
-          : `Copied standalone 360° Viewer link to clipboard! Opens directly in full-screen 360° viewer mode.`,
+        hosted || (activeNode?.aiPanoUrl && /^https?:\/\//i.test(activeNode.aiPanoUrl))
+          ? 'Copied AI 360° Panorama share link! Opens directly in the full-screen standalone HTML viewer with your AI-generated panorama.'
+          : 'Copied 3D 360° Room link! Click "AI Photorealize This 360° Room" first to generate & share the AI version.',
       );
       window.setTimeout(() => setCopiedShareLink(false), 2600);
     } catch {
@@ -819,17 +857,37 @@ export const Tour360Section: React.FC<Props> = ({
               <div className="space-y-1.5 rounded-lg border border-[#DED7C8] bg-white p-2">
                 <div className="flex items-center justify-between gap-1 text-[9.5px] font-semibold tracking-wider text-[#6F6A5F]">
                   <span className="inline-flex items-center gap-1">
-                    <Link2 className="h-3 w-3 text-[#8C7758]" /> SHAREABLE 360° BROWSER LINK
+                    <Link2 className="h-3 w-3 text-[#8C7758]" /> SHAREABLE 360° LINK
                   </span>
+                  {hostingShareLink ? (
+                    <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[8.5px] font-bold text-amber-800">
+                      UPLOADING AI 360°…
+                    </span>
+                  ) : isAiShareLinkReady ? (
+                    <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[8.5px] font-bold text-emerald-800">
+                      ● AI 360° READY
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-[#EDE8DC] px-1.5 py-0.5 text-[8.5px] font-semibold text-[#6F6A5F]">
+                      3D ROOM (RUN AI FIRST)
+                    </span>
+                  )}
                 </div>
                 <a
                   href={shareableUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={async (e) => {
+                    if (activeNode.aiPanoUrl && !isAiShareLinkReady) {
+                      e.preventDefault();
+                      const hosted = await uploadAiPanoForShare(activeNode.id, activeNode.aiPanoUrl);
+                      window.open(buildShareableTourUrl(hosted), '_blank', 'noopener,noreferrer');
+                    }
+                  }}
                   className="block truncate rounded bg-[#F6F3EC] px-2 py-1 font-mono-tech text-[9.5px] text-[#705D43] underline decoration-[#C7AD84] hover:text-[#1C1B18]"
                   title={shareableUrl}
                 >
-                  {shareableUrl}
+                  {hostingShareLink ? 'Preparing AI 360° shareable link…' : shareableUrl}
                 </a>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
