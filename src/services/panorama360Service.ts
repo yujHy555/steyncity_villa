@@ -583,7 +583,7 @@ export function capture360EquirectFromScene(
   height = 768,
 ): string {
   const cubeRT = new THREE.WebGLCubeRenderTarget(512, {
-    type: THREE.UnsignedByteType,
+    type: THREE.HalfFloatType,
     generateMipmaps: false,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -600,8 +600,12 @@ export function capture360EquirectFromScene(
 
   const quadScene = new THREE.Scene();
   const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const exposure = Math.max(0.55, (renderer.toneMappingExposure || 0.85) * 1.08);
   const mat = new THREE.ShaderMaterial({
-    uniforms: { tCube: { value: cubeRT.texture } },
+    uniforms: {
+      tCube: { value: cubeRT.texture },
+      uExposure: { value: exposure },
+    },
     vertexShader: `
       varying vec2 vUv;
       void main() {
@@ -611,8 +615,25 @@ export function capture360EquirectFromScene(
     `,
     fragmentShader: `
       uniform samplerCube tCube;
+      uniform float uExposure;
       varying vec2 vUv;
       const float PI = 3.14159265359;
+
+      vec3 acesToneMap(vec3 x) {
+        const float a = 2.51;
+        const float b = 0.03;
+        const float c = 2.43;
+        const float d = 0.59;
+        const float e = 0.14;
+        return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+      }
+
+      vec3 linearToSrgb(vec3 c) {
+        vec3 lo = c * 12.92;
+        vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+        return mix(lo, hi, step(vec3(0.0031308), c));
+      }
+
       void main() {
         // u=0.5 faces North (-Z), u=0.75 faces East (+X), u=0.25 faces West (-X), u=0/1 faces South (+Z)
         float theta = (vUv.x - 0.5) * 2.0 * PI;
@@ -622,7 +643,10 @@ export function capture360EquirectFromScene(
           sin(phi),
           -cos(theta) * cos(phi)
         );
-        gl_FragColor = textureCube(tCube, dir);
+        vec3 hdr = textureCube(tCube, dir).rgb * uExposure;
+        vec3 mapped = acesToneMap(hdr);
+        vec3 srgb = linearToSrgb(mapped);
+        gl_FragColor = vec4(srgb, 1.0);
       }
     `,
     depthTest: false,
@@ -690,4 +714,234 @@ export function buildVillaTourHotspots(
     });
   }
   return out;
+}
+
+/**
+ * Packages any 360° equirectangular panorama (+ optional depth map) into a 100% self-contained,
+ * zero-dependency interactive HTML5 WebGL 360° Viewer file that anyone can double-click or host
+ * as a browser link (works offline & on mobile/desktop Chrome, Safari, Edge).
+ */
+export async function buildStandalonePanoramaHtml(opts: {
+  panoUrl: string;
+  depthMapUrl?: string;
+  title: string;
+  subtitle?: string;
+}): Promise<string> {
+  const embedAsJpeg = async (url: string, maxW: number, quality: number): Promise<string> => {
+    try {
+      const img = await loadImageEl(url);
+      const scale = Math.min(1, maxW / Math.max(1, img.naturalWidth || maxW));
+      const w = Math.max(64, Math.round((img.naturalWidth || maxW) * scale));
+      const h = Math.max(32, Math.round((img.naturalHeight || Math.round(maxW / 2)) * scale));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext('2d')!;
+      ctx.drawImage(img, 0, 0, w, h);
+      return cv.toDataURL('image/jpeg', quality);
+    } catch {
+      return url;
+    }
+  };
+
+  const embeddedPano = await embedAsJpeg(opts.panoUrl, 2048, 0.91);
+  const embeddedDepth = opts.depthMapUrl ? await embedAsJpeg(opts.depthMapUrl, 512, 0.8) : '';
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const safeTitle = esc(opts.title || '360° Architectural Panorama');
+  const safeSub = esc(opts.subtitle || 'Drag to look 360° • Scroll to zoom • Interactive WebGL Panorama');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>${safeTitle} — Interactive 360° Panorama</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;overflow:hidden;background:#0a0e16;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f8fafc;user-select:none}
+  canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+  canvas:active{cursor:grabbing}
+  .hud-top{position:fixed;top:16px;left:16px;z-index:10;background:rgba(10,14,22,0.72);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(10px);padding:10px 14px;border-radius:12px;max-width:min(420px,calc(100vw - 32px));pointer-events:none}
+  .hud-title{font-size:13px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#f5ead6}
+  .hud-sub{font-size:11px;color:rgba(248,250,252,0.72);margin-top:3px}
+  .hud-bar{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:10;display:flex;align-items:center;gap:8px;background:rgba(10,14,22,0.78);border:1px solid rgba(255,255,255,0.18);backdrop-filter:blur(10px);padding:7px 12px;border-radius:999px}
+  .btn{background:rgba(255,255,255,0.1);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:999px;padding:6px 12px;font-size:11px;font-weight:600;letter-spacing:0.06em;cursor:pointer;transition:background .15s}
+  .btn:hover{background:rgba(199,173,132,0.35);border-color:#c7ad84}
+  .btn.active{background:#8c7758;border-color:#c7ad84;color:#fff}
+  .hint{font-size:10px;color:rgba(248,250,252,0.62);padding:0 6px;white-space:nowrap}
+  @media(max-width:640px){.hint{display:none}}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="hud-top">
+  <div class="hud-title">${safeTitle}</div>
+  <div class="hud-sub">${safeSub}</div>
+</div>
+<div class="hud-bar">
+  <button id="btnSpin" class="btn active" type="button">Auto-Spin: ON</button>
+  <button id="btnReset" class="btn" type="button">Reset View</button>
+  <button id="btnFs" class="btn" type="button">Fullscreen</button>
+  <span class="hint">Drag 360° • Scroll Zoom • F Fullscreen</span>
+</div>
+<script>
+(function(){
+  var PANO_SRC = ${JSON.stringify(embeddedPano)};
+  var DEPTH_SRC = ${JSON.stringify(embeddedDepth)};
+  var canvas = document.getElementById('gl');
+  var gl = canvas.getContext('webgl', { antialias: true }) || canvas.getContext('experimental-webgl');
+  if (!gl) { document.body.innerHTML = '<img src="' + PANO_SRC + '" style="width:100%;height:100%;object-fit:contain" />'; return; }
+
+  var vsSrc = 'attribute vec2 aPos; varying vec2 vUv; void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }';
+  var fsSrc = [
+    'precision highp float;',
+    'uniform sampler2D uPano;',
+    'uniform sampler2D uDepth;',
+    'uniform float uHasDepth;',
+    'uniform vec2 uRes;',
+    'uniform float uYaw;',
+    'uniform float uPitch;',
+    'uniform float uFov;',
+    'uniform vec2 uLean;',
+    'varying vec2 vUv;',
+    'const float PI = 3.14159265359;',
+    'vec2 dirToUv(vec3 d){',
+    '  float lon = atan(d.x, -d.z);',
+    '  float lat = asin(clamp(d.y, -1.0, 1.0));',
+    '  return vec2(fract(lon / (2.0 * PI) + 0.5), 0.5 - lat / PI);',
+    '}',
+    'void main(){',
+    '  vec2 ndc = vUv * 2.0 - 1.0;',
+    '  float aspect = uRes.x / max(1.0, uRes.y);',
+    '  float tanHalf = tan(radians(uFov) * 0.5);',
+    '  vec3 ray = normalize(vec3(ndc.x * aspect * tanHalf, ndc.y * tanHalf, -1.0));',
+    '  float cp = cos(uPitch), sp = sin(uPitch);',
+    '  ray = vec3(ray.x, ray.y * cp - ray.z * sp, ray.y * sp + ray.z * cp);',
+    '  float cy = cos(uYaw), sy = sin(uYaw);',
+    '  ray = vec3(ray.x * cy + ray.z * sy, ray.y, -ray.x * sy + ray.z * cy);',
+    '  vec2 uv = dirToUv(ray);',
+    '  if (uHasDepth > 0.5) {',
+    '    float d = texture2D(uDepth, uv).r;',
+    '    vec2 shift = uLean * (d - 0.35) * 0.018;',
+    '    uv = vec2(fract(uv.x + shift.x), clamp(uv.y + shift.y, 0.002, 0.998));',
+    '  }',
+    '  gl_FragColor = texture2D(uPano, uv);',
+    '}'
+  ].join('\\n');
+
+  function compile(type, src){
+    var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s;
+  }
+  var prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog); gl.useProgram(prog);
+
+  var buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+  var locPos = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(locPos);
+  gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+  function loadTex(unit, src, cb){
+    var tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([20,24,32,255]));
+    if (!src) return tex;
+    var img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = function(){
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      if (cb) cb();
+    };
+    img.src = src;
+    return tex;
+  }
+
+  var hasDepth = 0.0;
+  loadTex(0, PANO_SRC);
+  loadTex(1, DEPTH_SRC, function(){ hasDepth = 1.0; });
+  gl.uniform1i(gl.getUniformLocation(prog, 'uPano'), 0);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uDepth'), 1);
+
+  var uRes = gl.getUniformLocation(prog, 'uRes');
+  var uYaw = gl.getUniformLocation(prog, 'uYaw');
+  var uPitch = gl.getUniformLocation(prog, 'uPitch');
+  var uFov = gl.getUniformLocation(prog, 'uFov');
+  var uLean = gl.getUniformLocation(prog, 'uLean');
+  var uHasDepth = gl.getUniformLocation(prog, 'uHasDepth');
+
+  var yaw = 0, targetYaw = 0, pitch = 0.02, targetPitch = 0.02, fov = 74, targetFov = 74;
+  var leanX = 0, leanY = 0, targetLeanX = 0, targetLeanY = 0;
+  var autoSpin = true, dragging = false, lx = 0, ly = 0;
+
+  function resize(){
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+    canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  canvas.addEventListener('pointerdown', function(e){ dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointerup', function(){ dragging = false; });
+  canvas.addEventListener('pointercancel', function(){ dragging = false; });
+  canvas.addEventListener('pointermove', function(e){
+    targetLeanX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+    targetLeanY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+    if (!dragging) return;
+    targetYaw -= (e.clientX - lx) * 0.0046;
+    targetPitch = Math.max(-1.42, Math.min(1.42, targetPitch + (e.clientY - ly) * 0.0042));
+    lx = e.clientX; ly = e.clientY;
+  });
+  canvas.addEventListener('wheel', function(e){
+    e.preventDefault();
+    targetFov = Math.max(36, Math.min(106, targetFov + e.deltaY * 0.04));
+  }, { passive: false });
+
+  var btnSpin = document.getElementById('btnSpin');
+  btnSpin.onclick = function(){
+    autoSpin = !autoSpin;
+    btnSpin.textContent = autoSpin ? 'Auto-Spin: ON' : 'Auto-Spin: OFF';
+    btnSpin.classList.toggle('active', autoSpin);
+  };
+  document.getElementById('btnReset').onclick = function(){ targetYaw = 0; targetPitch = 0.02; targetFov = 74; };
+  function toggleFs(){
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+    else document.exitFullscreen && document.exitFullscreen();
+  }
+  document.getElementById('btnFs').onclick = toggleFs;
+  window.addEventListener('keydown', function(e){ if (e.key.toLowerCase() === 'f') toggleFs(); });
+
+  var prev = performance.now();
+  function frame(now){
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+    if (autoSpin && !dragging) targetYaw += dt * 0.12;
+    yaw += (targetYaw - yaw) * Math.min(1, dt * 9);
+    pitch += (targetPitch - pitch) * Math.min(1, dt * 9);
+    fov += (targetFov - fov) * Math.min(1, dt * 8);
+    leanX += (targetLeanX - leanX) * Math.min(1, dt * 5);
+    leanY += (targetLeanY - leanY) * Math.min(1, dt * 5);
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uYaw, yaw);
+    gl.uniform1f(uPitch, pitch);
+    gl.uniform1f(uFov, fov);
+    gl.uniform2f(uLean, leanX, leanY);
+    gl.uniform1f(uHasDepth, hasDepth);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>`;
 }

@@ -51,7 +51,6 @@ export function App() {
   );
   const [capturedCameraShot, setCapturedCameraShot] = useState<Captured3DCameraShot | null>(null);
   const [savedCameraShots, setSavedCameraShots] = useState<Captured3DCameraShot[]>([]);
-  const [autoRenderNonce, setAutoRenderNonce] = useState(0);
   const [ambientOn, setAmbientOn] = useState(() => ambientAudio.getState().enabled);
   const [isFullscreen, setIsFullscreen] = useState(
     () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
@@ -427,10 +426,9 @@ export function App() {
                 onRemoveSavedShot={(id) => {
                   setSavedCameraShots((prev) => prev.filter((s) => s.id !== id));
                 }}
-                onSendCameraShotToAiStudio={(shot, autoRender = true) => {
+                onSendCameraShotToAiStudio={(shot) => {
                   setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
                   setCapturedCameraShot(shot);
-                  if (autoRender) setAutoRenderNonce((n) => n + 1);
                   scrollToSection(5);
                 }}
               />
@@ -456,10 +454,9 @@ export function App() {
                 isActive={activeIndex === 4 && settledIndex === 4}
                 geminiKey={geminiKey}
                 falKey={falKey}
-                onSendCameraShotToAiStudio={(shot, autoRender = false) => {
+                onSendCameraShotToAiStudio={(shot) => {
                   setSavedCameraShots((prev) => [shot, ...prev.filter((s) => s.id !== shot.id)].slice(0, 12));
                   setCapturedCameraShot(shot);
-                  if (autoRender) setAutoRenderNonce((n) => n + 1);
                   scrollToSection(5);
                 }}
               />
@@ -487,7 +484,6 @@ export function App() {
                 onUpdateKeys={handleUpdateKeys}
                 capturedShot={capturedCameraShot}
                 savedShots={savedCameraShots}
-                autoRenderNonce={autoRenderNonce}
                 onSelectSavedShot={(shot) => setCapturedCameraShot(shot)}
                 onJumpToCameraMode={() => scrollToSection(3)}
               />

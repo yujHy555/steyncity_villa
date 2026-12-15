@@ -103,6 +103,9 @@ export interface Captured3DCameraShot {
   beautyDataUrl: string;
   normalDataUrl?: string;
   endBeautyDataUrl?: string;
+  endCameraPosition?: [number, number, number];
+  endCameraTarget?: [number, number, number];
+  videoDurationSec?: number;
   focalLengthMm: number;
   aspectRatio: '16:9' | '4:3' | '1:1' | '9:16';
   cameraHeightM: number;

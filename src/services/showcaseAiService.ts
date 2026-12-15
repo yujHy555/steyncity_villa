@@ -33,6 +33,8 @@ export interface ShowcaseVideoRequest {
   prompt: string;
   lighting: 'daylight' | 'overcast' | 'dusk';
   startImageUrl: string;
+  endImageUrl?: string;
+  durationSec?: number;
   provider: ShowcaseAiProvider;
   geminiKey?: string;
   falKey?: string;
@@ -420,10 +422,12 @@ async function composeRelitRender(imageUrl: string, req: ShowcaseRenderRequest):
 
 export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<ShowcaseVideoResult> {
   const cinemaPrompt = `Real-world live-action architectural cinema drone footage shot on ARRI Alexa (indistinguishable from real video, NOT CGI or 3D animation, natural rippling water and wind in real trees). ${req.prompt}. Keep exact architectural geometry and smooth cinema gimbal camera motion.`;
+  const klingDuration = (req.durationSec ?? 5) >= 8 ? '10' : '5';
 
   if (req.provider !== 'demo' && !req.falKey?.trim()) {
     try {
       const imgData = await toFullColorSnapBase64(req.startImageUrl, 1280);
+      const endData = req.endImageUrl ? await toFullColorSnapBase64(req.endImageUrl, 1280) : null;
       const apiRes = await fetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -433,6 +437,8 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
           prompt: cinemaPrompt,
           referenceBase64: imgData.base64,
           mimeType: imgData.mimeType,
+          ...(endData ? { endReferenceBase64: endData.base64, endMimeType: endData.mimeType } : {}),
+          durationSec: req.durationSec ?? 5,
           aspectRatio: req.aspectRatio ?? '16:9',
         }),
       });
@@ -449,7 +455,13 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
 
   if ((req.provider === 'fal' || req.provider === 'auto') && req.falKey?.trim()) {
     const imgData = await toFullColorSnapBase64(req.startImageUrl, 1280);
-    const res = await fetch('/api/fal-sync/fal-ai/kling-video/v1.6/standard/image-to-video', {
+    const endData = req.endImageUrl ? await toFullColorSnapBase64(req.endImageUrl, 1280) : null;
+    const startUri = `data:${imgData.mimeType};base64,${imgData.base64}`;
+    const tailUri = endData ? `data:${endData.mimeType};base64,${endData.base64}` : undefined;
+    const endpoint = tailUri
+      ? '/api/fal-sync/fal-ai/kling-video/v1.6/pro/image-to-video'
+      : '/api/fal-sync/fal-ai/kling-video/v1.6/standard/image-to-video';
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -457,8 +469,9 @@ export async function generateShowcaseVideo(req: ShowcaseVideoRequest): Promise<
       },
       body: JSON.stringify({
         prompt: cinemaPrompt,
-        image_url: `data:${imgData.mimeType};base64,${imgData.base64}`,
-        duration: '5',
+        image_url: startUri,
+        ...(tailUri ? { tail_image_url: tailUri } : {}),
+        duration: klingDuration,
         aspect_ratio: req.aspectRatio ?? '16:9',
       }),
     });

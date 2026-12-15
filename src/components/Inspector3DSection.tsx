@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  ArrowLeftRight,
   Box,
   Camera,
   Compass,
@@ -15,6 +16,8 @@ import {
   Maximize2,
   Minus,
   Moon,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   Ruler,
@@ -22,6 +25,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   buildCourtyardVillaScene,
@@ -47,6 +51,15 @@ interface Props {
   onSaveCameraShot?: (shot: Captured3DCameraShot) => void;
   onRemoveSavedShot?: (id: string) => void;
   onSendCameraShotToAiStudio?: (shot: Captured3DCameraShot, autoRender?: boolean) => void;
+}
+
+interface VideoKeyframePose {
+  beautyDataUrl: string;
+  normalDataUrl: string;
+  position: [number, number, number];
+  target: [number, number, number];
+  focalLengthMm: number;
+  cameraHeightM: number;
 }
 
 const ZONE_LABELS: Record<MaterialZoneId, string> = {
@@ -89,7 +102,11 @@ export const Inspector3DSection: React.FC<Props> = ({
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '4:3' | '1:1' | '9:16'>('16:9');
   const [showRuleOfThirds, setShowRuleOfThirds] = useState(true);
   const [cameraHeightM, setCameraHeightM] = useState(4.2);
-  const [videoStartFrame, setVideoStartFrame] = useState<string | null>(null);
+  const [videoStart, setVideoStart] = useState<VideoKeyframePose | null>(null);
+  const [videoEnd, setVideoEnd] = useState<VideoKeyframePose | null>(null);
+  const [videoDurationSec, setVideoDurationSec] = useState<number>(5);
+  const [videoPreviewPlaying, setVideoPreviewPlaying] = useState(false);
+  const [videoPreviewProgress, setVideoPreviewProgress] = useState(0);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [lighting, setLighting] = useState<'daylight' | 'overcast' | 'dusk'>('daylight');
   const [loadProgress, setLoadProgress] = useState<SceneLoadProgress>({ loaded: 0, total: 1, percent: 8, label: 'Loading 3D Assets...', done: false });
@@ -491,21 +508,159 @@ export const Inspector3DSection: React.FC<Props> = ({
     return { beautyDataUrl, normalDataUrl };
   };
 
-  const buildCurrentCameraShot = (mode: 'still' | 'video'): Captured3DCameraShot | null => {
+  const applyInterpolatedVideoPose = (rawT: number, startPose: VideoKeyframePose, endPose: VideoKeyframePose) => {
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return;
+    const t = Math.max(0, Math.min(1, rawT));
+    const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    cam.position.set(
+      startPose.position[0] + (endPose.position[0] - startPose.position[0]) * eased,
+      startPose.position[1] + (endPose.position[1] - startPose.position[1]) * eased,
+      startPose.position[2] + (endPose.position[2] - startPose.position[2]) * eased,
+    );
+    ctrl.target.set(
+      startPose.target[0] + (endPose.target[0] - startPose.target[0]) * eased,
+      startPose.target[1] + (endPose.target[1] - startPose.target[1]) * eased,
+      startPose.target[2] + (endPose.target[2] - startPose.target[2]) * eased,
+    );
+    const interpMm = startPose.focalLengthMm + (endPose.focalLengthMm - startPose.focalLengthMm) * eased;
+    cam.fov = (2 * Math.atan(24 / (2 * Math.max(12, interpMm))) * 180) / Math.PI;
+    cam.updateProjectionMatrix();
+    ctrl.update();
+  };
+
+  // Smooth 60fps real-time 3D camera path playback between Start & End keyframes
+  useEffect(() => {
+    if (!videoPreviewPlaying || !videoStart || !videoEnd) return;
+    const durMs = Math.max(1000, videoDurationSec * 1000);
+    const startFrac = videoPreviewProgress >= 0.995 ? 0 : videoPreviewProgress;
+    const startedAt = performance.now() - startFrac * durMs;
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startedAt) / durMs);
+      setVideoPreviewProgress(t);
+      applyInterpolatedVideoPose(t, videoStart, videoEnd);
+      if (t >= 1) {
+        setVideoPreviewPlaying(false);
+        setFocalLengthMm(videoEnd.focalLengthMm);
+        setCameraHeightM(videoEnd.cameraHeightM);
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [videoPreviewPlaying, videoStart, videoEnd, videoDurationSec]);
+
+  const captureVideoKeyframe = (role: 'start' | 'end') => {
     const passes = captureCropped3DPasses();
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
-    if (!passes || !cam || !ctrl) return null;
+    if (!passes || !cam || !ctrl) return;
+    setVideoPreviewPlaying(false);
+    setShutterFlash(true);
+    window.setTimeout(() => setShutterFlash(false), 160);
+    const pose: VideoKeyframePose = {
+      beautyDataUrl: passes.beautyDataUrl,
+      normalDataUrl: passes.normalDataUrl,
+      position: [cam.position.x, cam.position.y, cam.position.z],
+      target: [ctrl.target.x, ctrl.target.y, ctrl.target.z],
+      focalLengthMm,
+      cameraHeightM: Number(cam.position.y.toFixed(1)),
+    };
+    if (role === 'start') {
+      setVideoStart(pose);
+      setVideoPreviewProgress(0);
+      setToastMsg(
+        videoEnd
+          ? 'Updated Video START angle! Click Preview Move on the timeline to inspect or Send to AI Video.'
+          : 'Locked Video START angle! Now move camera to your END angle and click Set End.',
+      );
+    } else {
+      setVideoEnd(pose);
+      setVideoPreviewProgress(1);
+      setToastMsg(
+        videoStart
+          ? 'Locked Video END angle! Click Preview Move to watch the camera path before sending to AI Video.'
+          : 'Locked Video END angle! Now frame your START angle and click Set Start.',
+      );
+    }
+    window.setTimeout(() => setToastMsg(null), 3200);
+  };
+
+  const jumpToVideoKeyframe = (pose: VideoKeyframePose, role: 'start' | 'end') => {
+    setVideoPreviewPlaying(false);
+    flyTo(pose.position, pose.target, role === 'start' ? 'Video Start Angle' : 'Video End Angle');
+    setFocalLengthMm(pose.focalLengthMm);
+    setCameraHeightM(pose.cameraHeightM);
+    setVideoPreviewProgress(role === 'start' ? 0 : 1);
+  };
+
+  const buildCurrentCameraShot = (mode: 'still' | 'video'): Captured3DCameraShot | null => {
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return null;
+    const matSummary = `Terrace: ${zoneMaterials.terrace.name}; Stone: ${zoneMaterials['stone-piers'].name}; Timber: ${zoneMaterials['timber-soffit'].name}; Facade: ${zoneMaterials['facade-plaster'].name}`;
+
+    if (mode === 'video' && videoStart) {
+      const endPose = videoEnd ?? (() => {
+        const curPasses = captureCropped3DPasses();
+        if (!curPasses) return null;
+        return {
+          beautyDataUrl: curPasses.beautyDataUrl,
+          normalDataUrl: curPasses.normalDataUrl,
+          position: [cam.position.x, cam.position.y, cam.position.z] as [number, number, number],
+          target: [ctrl.target.x, ctrl.target.y, ctrl.target.z] as [number, number, number],
+          focalLengthMm,
+          cameraHeightM: Number(cam.position.y.toFixed(1)),
+        };
+      })();
+      setShutterFlash(true);
+      window.setTimeout(() => setShutterFlash(false), 180);
+      return {
+        id: `shot-${Date.now()}`,
+        mode: 'video',
+        beautyDataUrl: videoStart.beautyDataUrl,
+        normalDataUrl: videoStart.normalDataUrl,
+        ...(endPose
+          ? {
+              endBeautyDataUrl: endPose.beautyDataUrl,
+              endCameraPosition: endPose.position,
+              endCameraTarget: endPose.target,
+            }
+          : {}),
+        videoDurationSec,
+        focalLengthMm: videoStart.focalLengthMm,
+        aspectRatio,
+        cameraHeightM: videoStart.cameraHeightM,
+        cameraPosition: videoStart.position,
+        cameraTarget: videoStart.target,
+        lighting,
+        materialSummary: matSummary,
+        label: `3D Cinema Video (${videoDurationSec}s · ${videoStart.focalLengthMm}mm)`,
+      };
+    }
+
+    const passes = captureCropped3DPasses();
+    if (!passes) return null;
     // Crisp camera shutter flash
     setShutterFlash(true);
     window.setTimeout(() => setShutterFlash(false), 180);
-    const matSummary = `Terrace: ${zoneMaterials.terrace.name}; Stone: ${zoneMaterials['stone-piers'].name}; Timber: ${zoneMaterials['timber-soffit'].name}; Facade: ${zoneMaterials['facade-plaster'].name}`;
     return {
       id: `shot-${Date.now()}`,
       mode,
-      beautyDataUrl: mode === 'video' && videoStartFrame ? videoStartFrame : passes.beautyDataUrl,
+      beautyDataUrl: passes.beautyDataUrl,
       normalDataUrl: passes.normalDataUrl,
-      ...(mode === 'video' && videoStartFrame ? { endBeautyDataUrl: passes.beautyDataUrl } : {}),
+      ...(mode === 'video' && videoEnd
+        ? {
+            endBeautyDataUrl: videoEnd.beautyDataUrl,
+            endCameraPosition: videoEnd.position,
+            endCameraTarget: videoEnd.target,
+          }
+        : {}),
+      ...(mode === 'video' ? { videoDurationSec } : {}),
       focalLengthMm,
       aspectRatio,
       cameraHeightM: Number(cam.position.y.toFixed(1)),
@@ -515,7 +670,7 @@ export const Inspector3DSection: React.FC<Props> = ({
       materialSummary: matSummary,
       label:
         mode === 'video'
-          ? `3D Cinema Video (${focalLengthMm}mm)`
+          ? `3D Cinema Video (${videoDurationSec}s · ${focalLengthMm}mm)`
           : `Shot ${savedShots.length + 1} (${focalLengthMm}mm · ${aspectRatio})`,
     };
   };
@@ -524,11 +679,12 @@ export const Inspector3DSection: React.FC<Props> = ({
     const shot = buildCurrentCameraShot('still');
     if (!shot) return;
     onSaveCameraShot?.(shot);
-    setToastMsg(`Saved "${shot.label}" to Camera Roll! Frame another angle or click Take to Reality.`);
+    setToastMsg(`Saved "${shot.label}" to Camera Roll! Frame another angle or Send to AI Studio.`);
     window.setTimeout(() => setToastMsg(null), 2800);
   };
 
-  const handleSendToAiRenderStudio = (mode: 'still' | 'video', autoRender = true) => {
+  const handleSendToAiRenderStudio = (mode: 'still' | 'video', autoRender = false) => {
+    setVideoPreviewPlaying(false);
     const shot = buildCurrentCameraShot(mode);
     if (!shot || !onSendCameraShotToAiStudio) return;
     onSendCameraShotToAiStudio(shot, autoRender);
@@ -1383,6 +1539,166 @@ export const Inspector3DSection: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Compact Video Move Playback Timeline (Start → End Keyframes + Scrubbable Playhead + Duration) */}
+            {(videoStart || videoEnd) && (
+              <div
+                data-testid="web-video-timeline"
+                className="flex w-full max-w-3xl flex-wrap items-center gap-2.5 rounded-xl border border-[#38BDF8]/55 bg-[#0B1220]/94 px-3 py-2 text-[10px] text-white shadow-xl backdrop-blur-md"
+              >
+                {/* Start Angle Thumb */}
+                <button
+                  type="button"
+                  onClick={() => (videoStart ? jumpToVideoKeyframe(videoStart, 'start') : captureVideoKeyframe('start'))}
+                  title={videoStart ? 'Jump to START angle (move camera & click Set Start to tweak)' : 'Click to lock START angle'}
+                  className={`group relative flex h-9 w-14 flex-shrink-0 items-center justify-center overflow-hidden rounded border text-[9px] font-bold transition ${
+                    videoStart ? 'border-emerald-400/80 hover:ring-1 hover:ring-emerald-300' : 'border-dashed border-white/30 bg-white/5 text-white/60 hover:border-white/60'
+                  }`}
+                >
+                  {videoStart ? (
+                    <>
+                      <img src={videoStart.beautyDataUrl} alt="Video Start" className="h-full w-full object-cover" />
+                      <span className="absolute inset-x-0 bottom-0 bg-emerald-950/85 px-1 text-[8px] font-mono-tech text-emerald-300">
+                        START
+                      </span>
+                    </>
+                  ) : (
+                    <span>+ START</span>
+                  )}
+                </button>
+
+                {/* Play / Pause Live 3D Camera Move Preview */}
+                <button
+                  type="button"
+                  data-testid="web-preview-camera-move-btn"
+                  disabled={!videoStart || !videoEnd}
+                  onClick={() => {
+                    if (!videoStart || !videoEnd) return;
+                    if (videoPreviewPlaying) {
+                      setVideoPreviewPlaying(false);
+                    } else {
+                      if (videoPreviewProgress >= 0.995) setVideoPreviewProgress(0);
+                      setVideoPreviewPlaying(true);
+                    }
+                  }}
+                  title={videoStart && videoEnd ? 'Preview 3D camera move from Start → End' : 'Set both Start & End angles to preview camera move'}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-bold transition ${
+                    videoStart && videoEnd
+                      ? videoPreviewPlaying
+                        ? 'bg-amber-500 text-black hover:bg-amber-400'
+                        : 'bg-emerald-500 text-black hover:bg-emerald-400'
+                      : 'cursor-not-allowed bg-white/10 text-white/40'
+                  }`}
+                >
+                  {videoPreviewPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                  <span>{videoPreviewPlaying ? 'Pause' : 'Preview'}</span>
+                </button>
+
+                {/* Scrubbable Playback Timeline Track */}
+                <div className="flex min-w-[160px] flex-1 flex-col gap-1">
+                  <div className="flex items-center justify-between font-mono-tech text-[9px] text-[#94A3B8]">
+                    <span className="text-emerald-300">0.0s</span>
+                    <span className="font-bold text-white">
+                      {(videoPreviewProgress * videoDurationSec).toFixed(1)}s / {videoDurationSec.toFixed(1)}s
+                    </span>
+                    <span className="text-sky-300">{videoDurationSec.toFixed(1)}s</span>
+                  </div>
+                  <div className="relative flex items-center">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-[#38BDF8] to-sky-400"
+                        style={{ width: `${Math.round(videoPreviewProgress * 100)}%` }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1000}
+                      value={Math.round(videoPreviewProgress * 1000)}
+                      disabled={!videoStart || !videoEnd}
+                      onChange={(e) => {
+                        const t = Number(e.target.value) / 1000;
+                        setVideoPreviewPlaying(false);
+                        setVideoPreviewProgress(t);
+                        if (videoStart && videoEnd) applyInterpolatedVideoPose(t, videoStart, videoEnd);
+                      }}
+                      aria-label="Scrub 3D camera move timeline"
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                    />
+                  </div>
+                </div>
+
+                {/* Duration Selector Pills */}
+                <div className="flex items-center gap-0.5 rounded-lg border border-white/15 bg-white/5 p-0.5">
+                  {[3, 5, 8, 10].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setVideoDurationSec(sec)}
+                      className={`rounded px-1.5 py-0.5 font-mono-tech text-[9.5px] font-bold transition ${
+                        videoDurationSec === sec ? 'bg-[#0284C7] text-white' : 'text-white/70 hover:bg-white/10'
+                      }`}
+                      title={`Set video duration to ${sec} seconds`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+
+                {/* End Angle Thumb */}
+                <button
+                  type="button"
+                  onClick={() => (videoEnd ? jumpToVideoKeyframe(videoEnd, 'end') : captureVideoKeyframe('end'))}
+                  title={videoEnd ? 'Jump to END angle (move camera & click Set End to tweak)' : 'Click to lock END angle'}
+                  className={`group relative flex h-9 w-14 flex-shrink-0 items-center justify-center overflow-hidden rounded border text-[9px] font-bold transition ${
+                    videoEnd ? 'border-sky-400/80 hover:ring-1 hover:ring-sky-300' : 'border-dashed border-white/30 bg-white/5 text-white/60 hover:border-white/60'
+                  }`}
+                >
+                  {videoEnd ? (
+                    <>
+                      <img src={videoEnd.beautyDataUrl} alt="Video End" className="h-full w-full object-cover" />
+                      <span className="absolute inset-x-0 bottom-0 bg-sky-950/85 px-1 text-[8px] font-mono-tech text-sky-300">
+                        END
+                      </span>
+                    </>
+                  ) : (
+                    <span>+ END</span>
+                  )}
+                </button>
+
+                {/* Swap & Clear Keyframes */}
+                {videoStart && videoEnd && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoPreviewPlaying(false);
+                      const prevStart = videoStart;
+                      setVideoStart(videoEnd);
+                      setVideoEnd(prevStart);
+                      setToastMsg('Swapped Video START & END angles.');
+                      window.setTimeout(() => setToastMsg(null), 2000);
+                    }}
+                    className="rounded border border-white/15 bg-white/10 p-1 text-white/80 hover:bg-white/20"
+                    title="Swap Start and End angles"
+                  >
+                    <ArrowLeftRight className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVideoPreviewPlaying(false);
+                    setVideoStart(null);
+                    setVideoEnd(null);
+                    setVideoPreviewProgress(0);
+                  }}
+                  className="rounded border border-white/15 bg-white/10 p-1 text-red-300 hover:bg-red-500/20"
+                  title="Clear video keyframes"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             <div
               data-testid="web-camera-hud"
               className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[#38BDF8]/70 bg-[#111722]/94 px-3.5 py-2.5 text-[10.5px] text-white shadow-2xl backdrop-blur-md"
@@ -1482,36 +1798,45 @@ export const Inspector3DSection: React.FC<Props> = ({
               <button
                 type="button"
                 data-testid="web-send-still-to-ai"
-                onClick={() => handleSendToAiRenderStudio('still')}
+                onClick={() => handleSendToAiRenderStudio('still', false)}
+                title="Send current framed shot to AI Render Studio (you choose style, lighting & resolution before generating)"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#8C7758] px-3 py-1.5 text-[10.5px] font-bold tracking-wider text-white shadow-md hover:bg-[#a68d68]"
               >
-                <Sparkles className="h-3.5 w-3.5" /> TAKE TO REALITY →
+                <Sparkles className="h-3.5 w-3.5" /> SEND TO AI IMAGE →
               </button>
 
               <button
                 type="button"
-                onClick={() => {
-                  const p = captureCropped3DPasses();
-                  if (p) {
-                    setVideoStartFrame(p.beautyDataUrl);
-                    setToastMsg('Locked Video START 3D Keyframe! Now frame END angle and click Send Video.');
-                    window.setTimeout(() => setToastMsg(null), 3200);
-                  }
-                }}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold ${
-                  videoStartFrame ? 'border-[#38BDF8] bg-[#0C2742] text-[#7DD3FC]' : 'border-white/25 bg-white/10 text-white'
+                data-testid="web-set-video-start-btn"
+                onClick={() => captureVideoKeyframe('start')}
+                title="Lock or update the Video START camera angle"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                  videoStart ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200' : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
                 }`}
               >
-                {videoStartFrame ? '✓ Start Locked' : '+ Video Start'}
+                {videoStart ? '✓ Start Set' : '+ Set Start'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="web-set-video-end-btn"
+                onClick={() => captureVideoKeyframe('end')}
+                title="Lock or update the Video END camera angle"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                  videoEnd ? 'border-[#38BDF8] bg-[#0C2742] text-[#7DD3FC]' : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                {videoEnd ? '✓ End Set' : '+ Set End'}
               </button>
 
               <button
                 type="button"
                 data-testid="web-send-video-to-ai"
-                onClick={() => handleSendToAiRenderStudio('video')}
+                onClick={() => handleSendToAiRenderStudio('video', false)}
+                title="Send Start & End camera path to AI Video Studio (you choose video settings before generating)"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] px-3 py-1.5 text-[10.5px] font-bold tracking-wider text-white shadow-md hover:bg-[#0369A1]"
               >
-                <Film className="h-3.5 w-3.5" /> AI VIDEO
+                <Film className="h-3.5 w-3.5" /> SEND TO AI VIDEO →
               </button>
             </div>
           </div>

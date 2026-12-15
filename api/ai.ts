@@ -52,6 +52,9 @@ export async function POST(req: Request): Promise<Response> {
       prompt?: string;
       referenceBase64?: string;
       mimeType?: string;
+      endReferenceBase64?: string;
+      endMimeType?: string;
+      durationSec?: number;
       aspectRatio?: string;
     };
 
@@ -101,26 +104,68 @@ export async function POST(req: Request): Promise<Response> {
       if (!body.prompt || !body.referenceBase64) {
         return jsonResponse({ fallback: true, reason: 'Missing start image or prompt for AI video generation.' });
       }
-      const res = await fetch('https://fal.run/fal-ai/kling-video/v1.6/standard/image-to-video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` },
-        body: JSON.stringify({
-          prompt: body.prompt,
-          image_url: `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`,
-          duration: '5',
-          aspect_ratio: body.aspectRatio || '16:9',
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { video?: { url?: string } };
-        if (data.video?.url) {
-          return jsonResponse({ videoUrl: data.video.url, providerUsed: 'fal' });
+      const klingDuration = (body.durationSec ?? 5) >= 8 ? '10' : '5';
+      const startUri = `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
+      const tailUri = body.endReferenceBase64
+        ? `data:${body.endMimeType || 'image/jpeg'};base64,${body.endReferenceBase64}`
+        : undefined;
+      // Use Kling Pro when a Start + End keyframe pair is provided (supports tail_image_url), falling back cleanly to Standard!
+      const videoCandidates: Array<{ url: string; payload: Record<string, unknown> }> = tailUri
+        ? [
+            {
+              url: 'https://fal.run/fal-ai/kling-video/v1.6/pro/image-to-video',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                tail_image_url: tailUri,
+                duration: klingDuration,
+                aspect_ratio: body.aspectRatio || '16:9',
+              },
+            },
+            {
+              url: 'https://fal.run/fal-ai/kling-video/v1.6/standard/image-to-video',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                duration: klingDuration,
+                aspect_ratio: body.aspectRatio || '16:9',
+              },
+            },
+          ]
+        : [
+            {
+              url: 'https://fal.run/fal-ai/kling-video/v1.6/standard/image-to-video',
+              payload: {
+                prompt: body.prompt,
+                image_url: startUri,
+                duration: klingDuration,
+                aspect_ratio: body.aspectRatio || '16:9',
+              },
+            },
+          ];
+
+      let lastStatus = 500;
+      let lastErrTxt = '';
+      for (const candidate of videoCandidates) {
+        const res = await fetch(candidate.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` },
+          body: JSON.stringify(candidate.payload),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { video?: { url?: string } };
+          if (data.video?.url) {
+            return jsonResponse({ videoUrl: data.video.url, providerUsed: 'fal' });
+          }
+        } else {
+          lastStatus = res.status;
+          lastErrTxt = (await res.text().catch(() => '')).slice(0, 180);
+          if (res.status === 401 || res.status === 402 || res.status === 403) break;
         }
       }
-      const errTxt = (await res.text().catch(() => '')).slice(0, 180);
       return jsonResponse({
         fallback: true,
-        reason: redactSecret(`Fal.ai video returned HTTP ${res.status}${errTxt ? `: ${errTxt}` : ''}`, falKey),
+        reason: redactSecret(`Fal.ai video returned HTTP ${lastStatus}${lastErrTxt ? `: ${lastErrTxt}` : ''}`, falKey),
       });
     }
 

@@ -132,7 +132,7 @@ export const RenderStudioSection: React.FC<Props> = ({
   const latestShotRef = useRef<Captured3DCameraShot | null>(capturedShot ?? null);
   latestShotRef.current = capturedShot ?? null;
   const renderSeqRef = useRef(0);
-  const lastAutoNonceRef = useRef(0);
+  void autoRenderNonce;
 
   const activeVp = viewpoints.find((v) => v.id === selectedViewpointId) ?? viewpoints[0];
 
@@ -164,31 +164,30 @@ export const RenderStudioSection: React.FC<Props> = ({
     setSliderPct(50);
     // Clear stale custom prompt from previous viewpoints so backyard cues never bleed onto front street shots
     setCustomPrompt('');
-    setSelectedLighting(capturedShot.lighting === 'dusk' ? 'Golden Hour / Dusk' : 'Bright Daylight');
+    setSelectedLighting(
+      capturedShot.lighting === 'dusk'
+        ? 'Golden Hour / Dusk'
+        : capturedShot.lighting === 'overcast'
+          ? 'Overcast Dawn'
+          : 'Bright Daylight',
+    );
     setStatusNote(
-      `Loaded exact current snapshot "${capturedShot.label}" (${capturedShot.focalLengthMm}mm • ${capturedShot.aspectRatio} • ${capturedShot.cameraHeightM.toFixed(1)}m H) — ready to render in photoreal!`,
+      capturedShot.mode === 'video'
+        ? `Loaded 3D Video Path "${capturedShot.label}" (${capturedShot.endBeautyDataUrl ? 'Start + End keyframes' : 'Start frame'} · ${capturedShot.videoDurationSec ?? 5}s) — choose your Video Size, Style, Lighting & Prompt, then click GENERATE AI VIDEO.`
+        : `Loaded 3D snapshot "${capturedShot.label}" (${capturedShot.focalLengthMm}mm • ${capturedShot.aspectRatio}) — choose your Engine, Resolution, Style, Lighting & Prompt, then click RENDER PHOTOREAL STILL.`,
     );
   }, [capturedShot]);
-
-  // Auto-render immediately ONLY when autoRenderNonce increments (from "TAKE TO REALITY →")!
-  useEffect(() => {
-    if (!autoRenderNonce || autoRenderNonce === lastAutoNonceRef.current || !capturedShot) return;
-    lastAutoNonceRef.current = autoRenderNonce;
-    if (capturedShot.mode === 'video') {
-      void handleRenderVideo(capturedShot);
-    } else {
-      void handleRenderStill(capturedShot);
-    }
-  }, [autoRenderNonce, capturedShot]);
 
   // Smooth preview playback between Start & End 3D keyframes when in local Video Preview mode
   useEffect(() => {
     if (!videoPlaying || videoUrl) return;
+    const durSec = capturedShot?.videoDurationSec ?? 5;
+    const stepPerTick = 0.05 / Math.max(1, durSec);
     const id = window.setInterval(() => {
-      setVideoBlend((prev) => (prev >= 1 ? 0 : Number((prev + 0.025).toFixed(3))));
-    }, 65);
+      setVideoBlend((prev) => (prev >= 1 ? 0 : Number(Math.min(1, prev + stepPerTick).toFixed(3))));
+    }, 50);
     return () => window.clearInterval(id);
-  }, [videoPlaying, videoUrl]);
+  }, [videoPlaying, videoUrl, capturedShot?.videoDurationSec]);
 
   const handleRenderStill = async (shotOverride?: Captured3DCameraShot | null) => {
     const activeShot = shotOverride ?? (use3dCapture ? latestShotRef.current : null);
@@ -277,6 +276,8 @@ export const RenderStudioSection: React.FC<Props> = ({
         prompt,
         lighting: selectedLighting.toLowerCase().includes('dusk') || selectedLighting.toLowerCase().includes('night') ? 'dusk' : 'daylight',
         startImageUrl: startImg,
+        endImageUrl: activeShot?.endBeautyDataUrl,
+        durationSec: activeShot?.videoDurationSec ?? 5,
         aspectRatio: activeVideoRes.aspectRatio,
         targetWidth: activeVideoRes.width,
         targetHeight: activeVideoRes.height,
@@ -399,25 +400,46 @@ export const RenderStudioSection: React.FC<Props> = ({
               )}
             </div>
             {capturedShot ? (
-              <div className="mt-2 flex items-center gap-2.5">
-                <img
-                  src={capturedShot.beautyDataUrl}
-                  alt="Captured 3D Camera"
-                  className="h-14 w-20 rounded border border-[#DED7C8] object-cover"
-                />
-                <div className="min-w-0 flex-1 text-[10.5px] text-[#4B473E]">
-                  <div className="font-semibold text-[#1C1B18] truncate">{capturedShot.label}</div>
-                  <div className="font-mono-tech text-[9.5px] text-[#8C7758]">
-                    {capturedShot.focalLengthMm}mm • {capturedShot.aspectRatio} • {capturedShot.cameraHeightM.toFixed(1)}m H
-                  </div>
-                  <label className="mt-1 inline-flex items-center gap-1.5 text-[10px] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={use3dCapture}
-                      onChange={(e) => setUse3dCapture(e.target.checked)}
+              <div className="mt-2 space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="relative flex-shrink-0">
+                    <img
+                      src={capturedShot.beautyDataUrl}
+                      alt="Captured 3D Camera Start"
+                      className="h-14 w-20 rounded border border-[#DED7C8] object-cover"
                     />
-                    <span>Render over exact 3D snapshot</span>
-                  </label>
+                    {capturedShot.endBeautyDataUrl && (
+                      <span className="absolute bottom-0.5 left-0.5 rounded bg-emerald-900/85 px-1 font-mono-tech text-[8px] font-bold text-emerald-200">
+                        START
+                      </span>
+                    )}
+                  </div>
+                  {capturedShot.endBeautyDataUrl && (
+                    <div className="relative flex-shrink-0">
+                      <img
+                        src={capturedShot.endBeautyDataUrl}
+                        alt="Captured 3D Camera End"
+                        className="h-14 w-20 rounded border border-[#DED7C8] object-cover"
+                      />
+                      <span className="absolute bottom-0.5 left-0.5 rounded bg-sky-900/85 px-1 font-mono-tech text-[8px] font-bold text-sky-200">
+                        END · {capturedShot.videoDurationSec ?? 5}s
+                      </span>
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1 text-[10.5px] text-[#4B473E]">
+                    <div className="font-semibold text-[#1C1B18] truncate">{capturedShot.label}</div>
+                    <div className="font-mono-tech text-[9.5px] text-[#8C7758]">
+                      {capturedShot.focalLengthMm}mm • {capturedShot.aspectRatio} • {capturedShot.cameraHeightM.toFixed(1)}m H
+                    </div>
+                    <label className="mt-1 inline-flex items-center gap-1.5 text-[10px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={use3dCapture}
+                        onChange={(e) => setUse3dCapture(e.target.checked)}
+                      />
+                      <span>Render over exact 3D snapshot</span>
+                    </label>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -685,7 +707,8 @@ export const RenderStudioSection: React.FC<Props> = ({
                     <span>{videoPlaying ? 'PAUSE PREVIEW' : 'PLAY 3D VIDEO PREVIEW'}</span>
                   </button>
                   <span className="font-mono-tech text-[10px] text-white/70">
-                    {capturedShot?.endBeautyDataUrl ? 'START → END 3D KEYFRAMES' : '3D CAMERA PUSH-IN'} • {Math.round(videoBlend * 100)}%
+                    {capturedShot?.endBeautyDataUrl ? 'START → END 3D KEYFRAMES' : '3D CAMERA PUSH-IN'} •{' '}
+                    {((capturedShot?.videoDurationSec ?? 5) * videoBlend).toFixed(1)}s / {(capturedShot?.videoDurationSec ?? 5).toFixed(1)}s
                   </span>
                 </div>
               </div>

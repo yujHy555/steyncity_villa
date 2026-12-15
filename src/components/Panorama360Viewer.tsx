@@ -137,6 +137,7 @@ export const Panorama360Viewer: React.FC<Props> = ({
           vec4 cB = texture2D(tColorB, vUv);
           vec3 col = mix(cA.rgb, cB.rgb, clamp(uBlend, 0.0, 1.0));
           gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
         }
       `,
       side: THREE.FrontSide,

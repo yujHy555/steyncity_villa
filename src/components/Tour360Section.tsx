@@ -15,6 +15,7 @@ import { buildCourtyardVillaScene, type ZoneMaterialsState } from '../three/Cour
 import type { ArchPlanShowcaseManifest, Captured3DCameraShot } from '../types/showcase';
 import type { ShowcaseAiProvider } from '../services/showcaseAiService';
 import {
+  buildStandalonePanoramaHtml,
   buildVillaTourHotspots,
   capture360EquirectFromScene,
   estimate360DepthMap,
@@ -98,17 +99,32 @@ export const Tour360Section: React.FC<Props> = ({
         offRenderer.shadowMap.enabled = true;
         offRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
         offRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-        offRenderer.toneMappingExposure = 0.82;
+        offRenderer.toneMappingExposure = lightingMode === 'dusk' ? 0.92 : lightingMode === 'overcast' ? 0.96 : 0.92;
 
-        const rig = buildCourtyardVillaScene(offScene, zoneMaterials, offRenderer);
+        let resolveLoaded: (() => void) | null = null;
+        const assetsReady = new Promise<void>((resolve) => {
+          resolveLoaded = resolve;
+          window.setTimeout(resolve, 1800);
+        });
+        const rig = buildCourtyardVillaScene(offScene, zoneMaterials, offRenderer, (p) => {
+          if (p.done) resolveLoaded?.();
+        });
         rig.setCutaway('roof');
         rig.setLighting(lightingMode);
         rig.setTerrainDisplayMode('texture-only');
         rig.setOuterEnvironment('estate-parkland');
         rig.setAllDoors(true);
+        // Subtle architectural bounce fill so 360° room interiors & shadowed soffits read crisply
+        const bounceFill = new THREE.HemisphereLight(
+          lightingMode === 'dusk' ? '#ffd9b3' : '#f4f8ff',
+          lightingMode === 'dusk' ? '#2c2638' : '#7a6f62',
+          lightingMode === 'dusk' ? 0.55 : lightingMode === 'overcast' ? 0.5 : 0.62,
+        );
+        offScene.add(bounceFill);
 
-        // Give cached PBR textures & HDRI a brief tick to bind
-        await new Promise((r) => window.setTimeout(r, 260));
+        // Wait until HDRI & PBR textures finish binding (max 1.8s)
+        await assetsReady;
+        await new Promise((r) => window.setTimeout(r, 240));
         offRenderer.shadowMap.needsUpdate = true;
 
         const capturedNodes: TourRoomNode[] = [];
@@ -260,6 +276,35 @@ export const Tour360Section: React.FC<Props> = ({
     document.body.appendChild(a);
     a.click();
     a.remove();
+  };
+
+  const handleExportHtmlViewer = async () => {
+    if (!activeNode) return;
+    const panoUrl = activeNode.aiPanoUrl && compareBlend >= 0.5 ? activeNode.aiPanoUrl : activeNode.basePanoUrl;
+    setStatusNote('Packaging standalone interactive 360° HTML viewer…');
+    try {
+      const html = await buildStandalonePanoramaHtml({
+        panoUrl,
+        depthMapUrl: activeNode.depthMapUrl,
+        title: `${manifest.property.title} — ${activeNode.name}`,
+        subtitle: `${activeNode.subtitle} • Interactive 360° WebGL Panorama`,
+      });
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      const slug = activeNode.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      a.download = `SteynCity_360_Viewer_${slug || activeNode.id}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+      setStatusNote(
+        `Exported standalone "${a.download}" — double-click it or share/host the HTML file so anyone can preview this interactive 360° panorama in any browser!`,
+      );
+    } catch (e) {
+      setStatusNote(e instanceof Error ? e.message : 'Failed to package standalone HTML panorama.');
+    }
   };
 
   const villaRooms = nodes.filter((n) => !n.isCustomPhoto);
@@ -607,9 +652,19 @@ export const Tour360Section: React.FC<Props> = ({
                 onClick={handleDownloadPano}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-[#1C1B18] bg-[#1C1B18] py-1.5 text-[10px] font-semibold tracking-wider text-white hover:bg-[#8C7758] disabled:opacity-40"
               >
-                <Download className="h-3 w-3" /> EXPORT 360°
+                <Download className="h-3 w-3" /> EXPORT 360° JPG
               </button>
             </div>
+            <button
+              type="button"
+              data-testid="web-export-pano-html-btn"
+              disabled={!activeNode}
+              onClick={() => void handleExportHtmlViewer()}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#8C7758] bg-white py-1.5 text-[10px] font-semibold tracking-wider text-[#1C1B18] transition hover:bg-[#8C7758] hover:text-white disabled:opacity-40"
+              title="Export a self-contained interactive HTML file anyone can open or share as a browser link to preview this 360° panorama"
+            >
+              <Orbit className="h-3.5 w-3.5" /> EXPORT INTERACTIVE 360° HTML FILE
+            </button>
           </div>
         </div>
 
