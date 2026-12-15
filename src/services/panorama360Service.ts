@@ -42,10 +42,10 @@ export const VILLA_360_ROOM_PRESETS: Array<{
   {
     id: 'pool-terrace',
     name: 'Pool Terrace & Courtyard',
-    subtitle: 'South Outdoor Living & Infinity Pool',
+    subtitle: 'South Garden Opening Facing Villa & Pool',
     floor: 1,
-    worldPos: [1.8, 1.65, 5.2],
-    mapXY: [0.6, 0.78],
+    worldPos: [0.0, 1.75, 12.45],
+    mapXY: [0.5, 0.9],
     neighbors: ['central-atrium', 'west-lounge', 'east-kitchen'],
   },
   {
