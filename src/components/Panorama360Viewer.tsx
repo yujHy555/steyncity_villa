@@ -10,6 +10,9 @@ interface Props {
   parallaxStrength: number; // 0 .. 1
   autoSpin: boolean;
   hotspots: TourHotspot[];
+  fovOverride?: number;
+  gyroEnabled?: boolean;
+  onUserInteract?: () => void;
   onSelectHotspot?: (targetNodeId: string) => void;
   onYawChange?: (yawRad: number) => void;
   theme?: 'light' | 'dark';
@@ -32,6 +35,9 @@ export const Panorama360Viewer: React.FC<Props> = ({
   parallaxStrength,
   autoSpin,
   hotspots,
+  fovOverride,
+  gyroEnabled = false,
+  onUserInteract,
   onSelectHotspot,
   onYawChange,
   theme = 'dark',
@@ -45,6 +51,8 @@ export const Panorama360Viewer: React.FC<Props> = ({
     autoSpin,
     compareBlend,
     hotspots,
+    gyroEnabled,
+    onUserInteract,
     onSelectHotspot,
     onYawChange,
   });
@@ -53,9 +61,17 @@ export const Panorama360Viewer: React.FC<Props> = ({
     autoSpin,
     compareBlend,
     hotspots,
+    gyroEnabled,
+    onUserInteract,
     onSelectHotspot,
     onYawChange,
   };
+  const externalFovRef = useRef<number | null>(typeof fovOverride === 'number' ? fovOverride : null);
+  useEffect(() => {
+    if (typeof fovOverride === 'number') {
+      externalFovRef.current = fovOverride;
+    }
+  }, [fovOverride]);
 
   const matRef = useRef<THREE.ShaderMaterial | null>(null);
   const texLoaderRef = useRef<THREE.TextureLoader | null>(null);
@@ -87,10 +103,19 @@ export const Panorama360Viewer: React.FC<Props> = ({
     );
     camera.position.set(0, 0, 0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    const isTouchDevice =
+      typeof window !== 'undefined' && (window.innerWidth < 900 || (navigator.maxTouchPoints ?? 0) > 0);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isTouchDevice,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouchDevice ? 1.5 : 2));
+    renderer.setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'none';
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     maxAnisoRef.current = maxAniso;
     container.innerHTML = '';
@@ -156,20 +181,31 @@ export const Panorama360Viewer: React.FC<Props> = ({
     let pitch = 0.02;
     let targetYaw = 0;
     let targetPitch = 0.02;
-    let fov = 72;
-    let targetFov = 72;
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
+    let fov = externalFovRef.current ?? 72;
+    let targetFov = fov;
+    let velYaw = 0;
+    let velPitch = 0;
     let mouseLeanX = 0;
     let mouseLeanY = 0;
+    let gyroBaseA: number | null = null;
+    let gyroBaseB: number | null = null;
+    const activePointers = new Map<number, { x: number; y: number }>();
+    let lastPinchDist: number | null = null;
     const keys = new Set<string>();
 
+    const getPinchDist = (): number | null => {
+      if (activePointers.size < 2) return null;
+      const pts = Array.from(activePointers.values());
+      return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    };
+
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return;
-      dragging = true;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      velYaw = 0;
+      velPitch = 0;
+      lastPinchDist = getPinchDist();
+      propsRef.current.onUserInteract?.();
       try {
         renderer.domElement.setPointerCapture(e.pointerId);
       } catch {
@@ -179,34 +215,71 @@ export const Panorama360Viewer: React.FC<Props> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!dragging) return;
-      dragging = false;
+      activePointers.delete(e.pointerId);
+      lastPinchDist = getPinchDist();
       try {
         renderer.domElement.releasePointerCapture(e.pointerId);
       } catch {
         // ignore
       }
-      renderer.domElement.style.cursor = 'grab';
+      if (activePointers.size === 0) {
+        renderer.domElement.style.cursor = 'grab';
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        mouseLeanX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-        mouseLeanY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      if (e.pointerType === 'mouse' && activePointers.size === 0) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          mouseLeanX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+          mouseLeanY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+        }
+        return;
       }
-      if (!dragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      targetYaw -= dx * 0.0046;
-      targetPitch = Math.max(-1.25, Math.min(1.25, targetPitch + dy * 0.0038));
+      const prevPt = activePointers.get(e.pointerId);
+      if (!prevPt) return;
+      const dx = e.clientX - prevPt.x;
+      const dy = e.clientY - prevPt.y;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size >= 2) {
+        const d = getPinchDist();
+        if (d !== null && lastPinchDist !== null) {
+          targetFov = Math.max(36, Math.min(104, targetFov + (lastPinchDist - d) * 0.14));
+          externalFovRef.current = null;
+        }
+        lastPinchDist = d;
+        return;
+      }
+
+      const sens = e.pointerType === 'touch' ? 0.0054 : 0.0046;
+      const dyaw = -dx * sens;
+      const dpitch = dy * (sens * 0.82);
+      targetYaw += dyaw;
+      targetPitch = Math.max(-1.28, Math.min(1.28, targetPitch + dpitch));
+      velYaw = dyaw * 0.82;
+      velPitch = dpitch * 0.82;
     };
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      targetFov = Math.max(38, Math.min(104, targetFov + e.deltaY * 0.04));
+      targetFov = Math.max(36, Math.min(104, targetFov + e.deltaY * 0.04));
+      externalFovRef.current = null;
+    };
+
+    const onDeviceOrientation = (e: DeviceOrientationEvent) => {
+      if (!propsRef.current.gyroEnabled || e.alpha == null || e.beta == null) {
+        gyroBaseA = null;
+        gyroBaseB = null;
+        return;
+      }
+      if (gyroBaseA === null) gyroBaseA = e.alpha;
+      if (gyroBaseB === null) gyroBaseB = e.beta;
+      let da = e.alpha - gyroBaseA;
+      while (da > 180) da -= 360;
+      while (da < -180) da += 360;
+      targetYaw = -(da * Math.PI) / 180;
+      targetPitch = Math.max(-1.22, Math.min(1.22, ((e.beta - gyroBaseB) * Math.PI) / 180));
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -222,16 +295,24 @@ export const Panorama360Viewer: React.FC<Props> = ({
     renderer.domElement.addEventListener('pointercancel', onPointerUp);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('deviceorientation', onDeviceOrientation);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
 
+    let lastW = Math.max(1, container.clientWidth);
+    let lastH = Math.max(1, container.clientHeight);
     const resizeObs = new ResizeObserver(() => {
       if (!container) return;
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
+      if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
+      lastW = w;
+      lastH = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      // Immediately repaint after setSize so mobile address-bar resizes never flash black!
+      renderer.render(scene, camera);
     });
     resizeObs.observe(container);
 
@@ -240,6 +321,7 @@ export const Panorama360Viewer: React.FC<Props> = ({
     let rafId = 0;
     let prev = performance.now();
     let frameCount = 0;
+    let hadHotspots = false;
 
     const loop = (now: number) => {
       rafId = requestAnimationFrame(loop);
@@ -247,13 +329,27 @@ export const Panorama360Viewer: React.FC<Props> = ({
       prev = now;
 
       const cur = propsRef.current;
-      if (cur.autoSpin && !dragging && !warpStateRef.current.active) {
-        targetYaw += dt * 0.14;
+      const isDragging = activePointers.size > 0;
+      if (externalFovRef.current !== null) {
+        targetFov = externalFovRef.current;
+        externalFovRef.current = null;
       }
 
-      yaw += (targetYaw - yaw) * Math.min(1, dt * 9.5);
-      pitch += (targetPitch - pitch) * Math.min(1, dt * 9.5);
-      fov += (targetFov - fov) * Math.min(1, dt * 8.5);
+      if (!isDragging && !cur.gyroEnabled && !warpStateRef.current.active) {
+        if (Math.abs(velYaw) > 0.0001 || Math.abs(velPitch) > 0.0001) {
+          targetYaw += velYaw;
+          targetPitch = Math.max(-1.28, Math.min(1.28, targetPitch + velPitch));
+          const decay = Math.pow(0.06, dt);
+          velYaw *= decay;
+          velPitch *= decay;
+        } else if (cur.autoSpin) {
+          targetYaw += dt * 0.14;
+        }
+      }
+
+      yaw += (targetYaw - yaw) * Math.min(1, dt * 11.0);
+      pitch += (targetPitch - pitch) * Math.min(1, dt * 11.0);
+      fov += (targetFov - fov) * Math.min(1, dt * 9.0);
 
       if (Math.abs(camera.fov - fov) > 0.02) {
         camera.fov = fov;
@@ -329,26 +425,32 @@ export const Panorama360Viewer: React.FC<Props> = ({
       frameCount++;
       if (frameCount % 3 === 0) {
         cur.onYawChange?.(yaw);
-        const w = container.clientWidth;
-        const h = container.clientHeight;
-        const projected: ProjectedHotspot[] = [];
-        for (const hs of cur.hotspots) {
-          const r = Math.min(7.5, Math.max(3.6, hs.distanceM * 0.62));
-          tmpProj.set(Math.sin(hs.yawRad) * r, -1.55, -Math.cos(hs.yawRad) * r);
-          tmpProj.project(camera);
-          const inFront = tmpProj.z > -1 && tmpProj.z < 1;
-          const sx = (tmpProj.x * 0.5 + 0.5) * w;
-          const sy = (-tmpProj.y * 0.5 + 0.5) * h;
-          projected.push({
-            targetNodeId: hs.targetNodeId,
-            label: hs.label,
-            distanceM: hs.distanceM,
-            x: sx,
-            y: sy,
-            visible: inFront && sx > 28 && sx < w - 28 && sy > 28 && sy < h - 28,
-          });
+        if (cur.hotspots.length > 0) {
+          hadHotspots = true;
+          const w = container.clientWidth;
+          const h = container.clientHeight;
+          const projected: ProjectedHotspot[] = [];
+          for (const hs of cur.hotspots) {
+            const r = Math.min(7.5, Math.max(3.6, hs.distanceM * 0.62));
+            tmpProj.set(Math.sin(hs.yawRad) * r, -1.55, -Math.cos(hs.yawRad) * r);
+            tmpProj.project(camera);
+            const inFront = tmpProj.z > -1 && tmpProj.z < 1;
+            const sx = (tmpProj.x * 0.5 + 0.5) * w;
+            const sy = (-tmpProj.y * 0.5 + 0.5) * h;
+            projected.push({
+              targetNodeId: hs.targetNodeId,
+              label: hs.label,
+              distanceM: hs.distanceM,
+              x: sx,
+              y: sy,
+              visible: inFront && sx > 28 && sx < w - 28 && sy > 28 && sy < h - 28,
+            });
+          }
+          setScreenHotspots(projected);
+        } else if (hadHotspots) {
+          hadHotspots = false;
+          setScreenHotspots([]);
         }
-        setScreenHotspots(projected);
       }
     };
     rafId = requestAnimationFrame(loop);
@@ -361,6 +463,7 @@ export const Panorama360Viewer: React.FC<Props> = ({
       renderer.domElement.removeEventListener('pointercancel', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('wheel', onWheel);
+      window.removeEventListener('deviceorientation', onDeviceOrientation);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       sphereGeo.dispose();
@@ -472,8 +575,11 @@ export const Panorama360Viewer: React.FC<Props> = ({
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden select-none bg-[#0c1018]">
-      <div ref={hostRef} className="h-full w-full" />
+    <div
+      className="relative h-full w-full overflow-hidden select-none bg-[#0c1018]"
+      style={{ touchAction: 'none', overscrollBehavior: 'none' }}
+    >
+      <div ref={hostRef} className="h-full w-full" style={{ touchAction: 'none' }} />
 
       {/* Matterport-style spatial floor hotspots */}
       {screenHotspots

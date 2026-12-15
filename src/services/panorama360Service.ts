@@ -861,19 +861,20 @@ export async function buildStandalonePanoramaHtml(opts: {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <title>${safeTitle} — Interactive 360° Panorama</title>
 <style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  html,body{width:100%;height:100%;overflow:hidden;background:#0a0e16;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f8fafc;user-select:none}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{width:100%;height:100dvh;overflow:hidden;background:#0a0e16;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f8fafc;user-select:none;-webkit-user-select:none;overscroll-behavior:none;touch-action:none}
   canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
   canvas:active{cursor:grabbing}
-  .hud-top{position:fixed;top:16px;left:16px;z-index:10;background:rgba(10,14,22,0.72);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(10px);padding:10px 14px;border-radius:12px;max-width:min(420px,calc(100vw - 32px));pointer-events:none}
-  .hud-title{font-size:13px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#f5ead6}
-  .hud-sub{font-size:11px;color:rgba(248,250,252,0.72);margin-top:3px}
-  .hud-bar{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:10;display:flex;align-items:center;gap:8px;background:rgba(10,14,22,0.78);border:1px solid rgba(255,255,255,0.18);backdrop-filter:blur(10px);padding:7px 12px;border-radius:999px}
-  .btn{background:rgba(255,255,255,0.1);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:999px;padding:6px 12px;font-size:11px;font-weight:600;letter-spacing:0.06em;cursor:pointer;transition:background .15s}
+  .hud-top{position:fixed;top:12px;left:12px;right:12px;z-index:10;background:rgba(10,14,22,0.72);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(10px);padding:9px 12px;border-radius:12px;max-width:420px;pointer-events:none}
+  .hud-title{font-size:12px;font-weight:700;letter-spacing:0.11em;text-transform:uppercase;color:#f5ead6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hud-sub{font-size:10.5px;color:rgba(248,250,252,0.72);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hud-bar{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:10;display:flex;align-items:center;gap:6px;background:rgba(10,14,22,0.82);border:1px solid rgba(255,255,255,0.18);backdrop-filter:blur(10px);padding:6px 10px;border-radius:999px;max-width:calc(100vw - 16px)}
+  .btn{background:rgba(255,255,255,0.1);color:#f8fafc;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:6px 11px;min-height:32px;font-size:11px;font-weight:600;letter-spacing:0.05em;cursor:pointer;transition:background .15s;white-space:nowrap}
   .btn:hover{background:rgba(199,173,132,0.35);border-color:#c7ad84}
   .btn.active{background:#8c7758;border-color:#c7ad84;color:#fff}
+  .btn.icon{padding:6px 10px;min-width:32px}
   .hint{font-size:10px;color:rgba(248,250,252,0.62);padding:0 6px;white-space:nowrap}
-  @media(max-width:640px){.hint{display:none}}
+  @media(max-width:720px){.hint{display:none}}
 </style>
 </head>
 <body>
@@ -883,17 +884,21 @@ export async function buildStandalonePanoramaHtml(opts: {
   <div class="hud-sub">${safeSub}</div>
 </div>
 <div class="hud-bar">
-  <button id="btnSpin" class="btn active" type="button">Auto-Spin: ON</button>
-  <button id="btnReset" class="btn" type="button">Reset View</button>
+  <button id="btnZoomOut" class="btn icon" type="button" aria-label="Zoom out">−</button>
+  <button id="btnZoomIn" class="btn icon" type="button" aria-label="Zoom in">+</button>
+  <button id="btnGyro" class="btn" type="button" style="display:none">Gyro</button>
+  <button id="btnSpin" class="btn active" type="button">Spin: ON</button>
+  <button id="btnReset" class="btn" type="button">Reset</button>
   <button id="btnFs" class="btn" type="button">Fullscreen</button>
-  <span class="hint">Drag 360° • Scroll Zoom • F Fullscreen</span>
+  <span class="hint">Drag 360° • Pinch / Scroll Zoom • F Fullscreen</span>
 </div>
 <script>
 (function(){
   var PANO_SRC = ${JSON.stringify(embeddedPano)};
   var DEPTH_SRC = ${JSON.stringify(embeddedDepth)};
+  var isTouch = window.innerWidth < 900 || (navigator.maxTouchPoints || 0) > 0;
   var canvas = document.getElementById('gl');
-  var gl = canvas.getContext('webgl', { antialias: true }) || canvas.getContext('experimental-webgl');
+  var gl = canvas.getContext('webgl', { antialias: !isTouch, alpha: false }) || canvas.getContext('experimental-webgl');
   if (!gl) { document.body.innerHTML = '<img src="' + PANO_SRC + '" style="width:100%;height:100%;object-fit:contain" />'; return; }
 
   var vsSrc = 'attribute vec2 aPos; varying vec2 vUv; void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }';
@@ -971,7 +976,7 @@ export async function buildStandalonePanoramaHtml(opts: {
 
   var hasDepth = 0.0;
   loadTex(0, PANO_SRC);
-  loadTex(1, DEPTH_SRC, function(){ hasDepth = 1.0; });
+  if (!isTouch) loadTex(1, DEPTH_SRC, function(){ hasDepth = 1.0; });
   gl.uniform1i(gl.getUniformLocation(prog, 'uPano'), 0);
   gl.uniform1i(gl.getUniformLocation(prog, 'uDepth'), 1);
 
@@ -983,57 +988,14 @@ export async function buildStandalonePanoramaHtml(opts: {
   var uHasDepth = gl.getUniformLocation(prog, 'uHasDepth');
 
   var yaw = 0, targetYaw = 0, pitch = 0.02, targetPitch = 0.02, fov = 74, targetFov = 74;
+  var velYaw = 0, velPitch = 0;
   var leanX = 0, leanY = 0, targetLeanX = 0, targetLeanY = 0;
-  var autoSpin = true, dragging = false, lx = 0, ly = 0;
+  var autoSpin = true, gyroOn = false, gBaseA = null, gBaseB = null;
+  var ptrs = {};
+  var lastPinch = null;
+  var lastW = 0, lastH = 0;
 
-  function resize(){
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
-    canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
-    gl.viewport(0, 0, canvas.width, canvas.height);
-  }
-  window.addEventListener('resize', resize); resize();
-
-  canvas.addEventListener('pointerdown', function(e){ dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointerup', function(){ dragging = false; });
-  canvas.addEventListener('pointercancel', function(){ dragging = false; });
-  canvas.addEventListener('pointermove', function(e){
-    targetLeanX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
-    targetLeanY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
-    if (!dragging) return;
-    targetYaw -= (e.clientX - lx) * 0.0046;
-    targetPitch = Math.max(-1.42, Math.min(1.42, targetPitch + (e.clientY - ly) * 0.0042));
-    lx = e.clientX; ly = e.clientY;
-  });
-  canvas.addEventListener('wheel', function(e){
-    e.preventDefault();
-    targetFov = Math.max(36, Math.min(106, targetFov + e.deltaY * 0.04));
-  }, { passive: false });
-
-  var btnSpin = document.getElementById('btnSpin');
-  btnSpin.onclick = function(){
-    autoSpin = !autoSpin;
-    btnSpin.textContent = autoSpin ? 'Auto-Spin: ON' : 'Auto-Spin: OFF';
-    btnSpin.classList.toggle('active', autoSpin);
-  };
-  document.getElementById('btnReset').onclick = function(){ targetYaw = 0; targetPitch = 0.02; targetFov = 74; };
-  function toggleFs(){
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
-    else document.exitFullscreen && document.exitFullscreen();
-  }
-  document.getElementById('btnFs').onclick = toggleFs;
-  window.addEventListener('keydown', function(e){ if (e.key.toLowerCase() === 'f') toggleFs(); });
-
-  var prev = performance.now();
-  function frame(now){
-    requestAnimationFrame(frame);
-    var dt = Math.min(0.05, (now - prev) / 1000); prev = now;
-    if (autoSpin && !dragging) targetYaw += dt * 0.12;
-    yaw += (targetYaw - yaw) * Math.min(1, dt * 9);
-    pitch += (targetPitch - pitch) * Math.min(1, dt * 9);
-    fov += (targetFov - fov) * Math.min(1, dt * 8);
-    leanX += (targetLeanX - leanX) * Math.min(1, dt * 5);
-    leanY += (targetLeanY - leanY) * Math.min(1, dt * 5);
+  function drawNow(){
     gl.uniform2f(uRes, canvas.width, canvas.height);
     gl.uniform1f(uYaw, yaw);
     gl.uniform1f(uPitch, pitch);
@@ -1041,6 +1003,124 @@ export async function buildStandalonePanoramaHtml(opts: {
     gl.uniform2f(uLean, leanX, leanY);
     gl.uniform1f(uHasDepth, hasDepth);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  function resize(){
+    var dpr = Math.min(window.devicePixelRatio || 1, isTouch ? 1.5 : 2);
+    var nw = Math.max(1, Math.floor(window.innerWidth * dpr));
+    var nh = Math.max(1, Math.floor(window.innerHeight * dpr));
+    if (Math.abs(nw - lastW) < 2 && Math.abs(nh - lastH) < 2) return;
+    lastW = nw; lastH = nh;
+    canvas.width = nw; canvas.height = nh;
+    gl.viewport(0, 0, nw, nh);
+    drawNow();
+  }
+  window.addEventListener('resize', resize); resize();
+
+  function pinchDist(){
+    var ks = Object.keys(ptrs);
+    if (ks.length < 2) return null;
+    var a = ptrs[ks[0]], b = ptrs[ks[1]];
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  }
+
+  canvas.addEventListener('pointerdown', function(e){
+    ptrs[e.pointerId] = { x: e.clientX, y: e.clientY };
+    velYaw = 0; velPitch = 0;
+    lastPinch = pinchDist();
+    try { canvas.setPointerCapture(e.pointerId); } catch(err){}
+  });
+  function ptrEnd(e){ delete ptrs[e.pointerId]; lastPinch = pinchDist(); }
+  canvas.addEventListener('pointerup', ptrEnd);
+  canvas.addEventListener('pointercancel', ptrEnd);
+  canvas.addEventListener('pointermove', function(e){
+    if (e.pointerType === 'mouse' && Object.keys(ptrs).length === 0) {
+      targetLeanX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+      targetLeanY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+      return;
+    }
+    var prevP = ptrs[e.pointerId];
+    if (!prevP) return;
+    var dx = e.clientX - prevP.x, dy = e.clientY - prevP.y;
+    ptrs[e.pointerId] = { x: e.clientX, y: e.clientY };
+    if (Object.keys(ptrs).length >= 2) {
+      var d = pinchDist();
+      if (d !== null && lastPinch !== null) targetFov = Math.max(36, Math.min(104, targetFov + (lastPinch - d) * 0.14));
+      lastPinch = d;
+      return;
+    }
+    var sens = e.pointerType === 'touch' ? 0.0054 : 0.0046;
+    var dyaw = -dx * sens, dpitch = dy * (sens * 0.82);
+    targetYaw += dyaw;
+    targetPitch = Math.max(-1.42, Math.min(1.42, targetPitch + dpitch));
+    velYaw = dyaw * 0.85; velPitch = dpitch * 0.85;
+  });
+  canvas.addEventListener('wheel', function(e){
+    e.preventDefault();
+    targetFov = Math.max(36, Math.min(104, targetFov + e.deltaY * 0.04));
+  }, { passive: false });
+
+  window.addEventListener('deviceorientation', function(e){
+    if (!gyroOn || e.alpha == null || e.beta == null) { gBaseA = null; gBaseB = null; return; }
+    if (gBaseA === null) gBaseA = e.alpha;
+    if (gBaseB === null) gBaseB = e.beta;
+    var da = e.alpha - gBaseA; while (da > 180) da -= 360; while (da < -180) da += 360;
+    targetYaw = -(da * Math.PI) / 180;
+    targetPitch = Math.max(-1.2, Math.min(1.2, ((e.beta - gBaseB) * Math.PI) / 180));
+  });
+
+  var btnGyro = document.getElementById('btnGyro');
+  if (isTouch && typeof DeviceOrientationEvent !== 'undefined') {
+    btnGyro.style.display = 'inline-block';
+    btnGyro.onclick = function(){
+      if (gyroOn) { gyroOn = false; btnGyro.classList.remove('active'); btnGyro.textContent = 'Gyro'; return; }
+      var enable = function(){ gyroOn = true; autoSpin = false; btnSpin.classList.remove('active'); btnSpin.textContent = 'Spin: OFF'; btnGyro.classList.add('active'); btnGyro.textContent = 'Gyro ON'; };
+      if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+        DeviceOrientationEvent.requestPermission().then(function(r){ if (r === 'granted') enable(); }).catch(function(){});
+      } else { enable(); }
+    };
+  }
+  document.getElementById('btnZoomOut').onclick = function(){ targetFov = Math.min(102, targetFov + 10); };
+  document.getElementById('btnZoomIn').onclick = function(){ targetFov = Math.max(36, targetFov - 10); };
+
+  var btnSpin = document.getElementById('btnSpin');
+  btnSpin.onclick = function(){
+    gyroOn = false; btnGyro.classList.remove('active'); btnGyro.textContent = 'Gyro';
+    autoSpin = !autoSpin;
+    btnSpin.textContent = autoSpin ? 'Spin: ON' : 'Spin: OFF';
+    btnSpin.classList.toggle('active', autoSpin);
+  };
+  document.getElementById('btnReset').onclick = function(){ gyroOn = false; targetYaw = 0; targetPitch = 0.02; targetFov = 74; };
+  function toggleFs(){
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+    else document.exitFullscreen && document.exitFullscreen();
+  }
+  var btnFs = document.getElementById('btnFs');
+  if (!document.documentElement.requestFullscreen) btnFs.style.display = 'none';
+  btnFs.onclick = toggleFs;
+  window.addEventListener('keydown', function(e){ if (e.key.toLowerCase() === 'f') toggleFs(); });
+
+  var prev = performance.now();
+  function frame(now){
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+    var active = Object.keys(ptrs).length > 0;
+    if (!active && !gyroOn) {
+      if (Math.abs(velYaw) > 0.0001 || Math.abs(velPitch) > 0.0001) {
+        targetYaw += velYaw;
+        targetPitch = Math.max(-1.42, Math.min(1.42, targetPitch + velPitch));
+        var decay = Math.pow(0.06, dt);
+        velYaw *= decay; velPitch *= decay;
+      } else if (autoSpin) {
+        targetYaw += dt * 0.12;
+      }
+    }
+    yaw += (targetYaw - yaw) * Math.min(1, dt * 11);
+    pitch += (targetPitch - pitch) * Math.min(1, dt * 11);
+    fov += (targetFov - fov) * Math.min(1, dt * 9);
+    leanX += (targetLeanX - leanX) * Math.min(1, dt * 5);
+    leanY += (targetLeanY - leanY) * Math.min(1, dt * 5);
+    drawNow();
   }
   requestAnimationFrame(frame);
 })();

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Maximize2, Menu, Minimize2, Upload, Volume2, VolumeX, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Lock, Maximize2, Menu, Minimize2, Upload, Volume2, VolumeX, X } from 'lucide-react';
 import { COURTYARD_VILLA_MANIFEST } from './data/courtyardVillaManifest';
 import { ambientAudio } from './services/ambientAudioEngine';
 import { OverviewSection } from './components/OverviewSection';
@@ -32,11 +32,39 @@ const SECTIONS: { id: SectionId; num: string; label: string }[] = [
   { id: 'enquire', num: '08', label: 'ENQUIRE' },
 ];
 
+const SITE_ACCESS_PASSWORD = '5';
+const SITE_UNLOCK_KEY = 'archplan_site_unlocked_v1';
+
 export function App() {
   const isStandalonePanoMode = useMemo(() => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('panoViewer') === '1';
   }, []);
+  const [siteUnlocked, setSiteUnlocked] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return sessionStorage.getItem(SITE_UNLOCK_KEY) === '1';
+  });
+  const [passwordInput, setPasswordInput] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+
+  const handlePasswordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordInput.trim() === SITE_ACCESS_PASSWORD) {
+      sessionStorage.setItem(SITE_UNLOCK_KEY, '1');
+      setSiteUnlocked(true);
+      setPasswordError('');
+      setPasswordInput('');
+    } else {
+      setPasswordError('Incorrect password. Please try again.');
+    }
+  };
+
+  const handleLockSite = () => {
+    sessionStorage.removeItem(SITE_UNLOCK_KEY);
+    setSiteUnlocked(false);
+    setPasswordInput('');
+    setPasswordError('');
+  };
   const initialSectionIdx = useMemo(() => {
     if (typeof window === 'undefined') return 0;
     const sec = new URLSearchParams(window.location.search).get('section');
@@ -238,6 +266,65 @@ export function App() {
     );
   }
 
+  if (!siteUnlocked) {
+    return (
+      <div className="flex h-[100dvh] w-screen items-center justify-center bg-[#F6F3EC] px-4 text-[#1C1B18]">
+        <div className="w-full max-w-sm rounded-2xl border border-[#DED7C8] bg-[#FAF8F3] p-8 shadow-[0_24px_70px_rgba(28,27,24,0.12)]">
+          <div className="mb-6 flex flex-col items-center text-center">
+            <svg viewBox="0 0 36 40" className="mb-3 h-10 w-10 text-[#8C7758]" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <polygon points="18,2 33,10 33,30 18,38 3,30 3,10" />
+              <polygon points="18,8 27,13 27,27 18,32 9,27 9,13" strokeOpacity="0.55" />
+              <path d="M18 13v14M13 18h10" strokeWidth="1.4" />
+            </svg>
+            <div className="font-serif-display text-2xl font-semibold tracking-[0.22em] text-[#1C1B18]">
+              {manifest.brand.estateName}
+            </div>
+            <p className="mt-1.5 text-[11px] font-medium tracking-[0.16em] uppercase text-[#7B7263]">
+              Private Architectural Showcase
+            </p>
+          </div>
+
+          <form onSubmit={handlePasswordSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="site-access-password"
+                className="mb-1.5 block text-[10px] font-semibold tracking-[0.16em] uppercase text-[#5A554B]"
+              >
+                Access Password
+              </label>
+              <input
+                id="site-access-password"
+                data-testid="web-password-input"
+                type="password"
+                autoFocus
+                autoComplete="current-password"
+                value={passwordInput}
+                onChange={(e) => {
+                  setPasswordInput(e.target.value);
+                  if (passwordError) setPasswordError('');
+                }}
+                placeholder="Enter password"
+                className="w-full rounded-lg border border-[#D4CBBA] bg-white px-3.5 py-2.5 text-sm text-[#1C1B18] outline-none transition focus:border-[#8C7758] focus:ring-2 focus:ring-[#8C7758]/20"
+              />
+              {passwordError && (
+                <p className="mt-1.5 text-xs font-medium text-red-600">{passwordError}</p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              data-testid="web-password-submit"
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1C1B18] px-4 py-2.5 text-xs font-semibold tracking-[0.18em] uppercase text-[#FAF8F3] transition hover:bg-[#8C7758]"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Unlock Showcase</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F6F3EC] text-[#1C1B18]">
       {/* Luxury Architectural Sticky Header matching Steyn City Mockup */}
@@ -284,6 +371,16 @@ export function App() {
 
           {/* Right: Global Ambient Audio + Load Desktop Export + Book Private Viewing CTA */}
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="web-lock-btn"
+              onClick={handleLockSite}
+              title="Lock Showcase"
+              className="inline-flex items-center gap-1.5 rounded border border-[#DED7C8] bg-white px-2.5 py-2 text-[10px] font-semibold tracking-[0.14em] text-[#5A554B] transition hover:border-[#8C7758]"
+            >
+              <Lock className="h-3.5 w-3.5 text-[#8C7758]" />
+              <span className="hidden lg:inline">LOCK</span>
+            </button>
             <button
               type="button"
               data-testid="web-fullscreen-toggle-btn"
