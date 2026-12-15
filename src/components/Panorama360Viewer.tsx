@@ -59,6 +59,7 @@ export const Panorama360Viewer: React.FC<Props> = ({
 
   const matRef = useRef<THREE.ShaderMaterial | null>(null);
   const texLoaderRef = useRef<THREE.TextureLoader | null>(null);
+  const maxAnisoRef = useRef<number>(4);
   const activeTexRef = useRef<THREE.Texture | null>(null);
   const compareTexRef = useRef<THREE.Texture | null>(null);
   const depthTexRef = useRef<THREE.Texture | null>(null);
@@ -87,9 +88,11 @@ export const Panorama360Viewer: React.FC<Props> = ({
     camera.position.set(0, 0, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    maxAnisoRef.current = maxAniso;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
@@ -384,8 +387,10 @@ export const Panorama360Viewer: React.FC<Props> = ({
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.minFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tex.anisotropy = maxAnisoRef.current;
       const old = activeTexRef.current;
       activeTexRef.current = tex;
       mat.uniforms.tColorA.value = tex;
@@ -417,8 +422,10 @@ export const Panorama360Viewer: React.FC<Props> = ({
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.ClampToEdgeWrapping;
-      tex.minFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tex.anisotropy = maxAnisoRef.current;
       const old = compareTexRef.current;
       compareTexRef.current = tex;
       mat.uniforms.tColorB.value = tex;

@@ -246,7 +246,7 @@ export async function projectFlatPhotoToEquirect(
  * Guarantees strict 2:1 equirectangular dimensions AND performs a smooth multi-pixel cosine
  * horizontal wrap blend across the 0° / 360° seam so spinning 360° in Three.js has ZERO visible line!
  */
-export async function healEquirectangularSeam(panoUrl: string, outW = 2048, outH = 1024): Promise<string> {
+export async function healEquirectangularSeam(panoUrl: string, outW = 4096, outH = 2048): Promise<string> {
   try {
     const img = await loadImageEl(panoUrl);
     const cv = document.createElement('canvas');
@@ -403,6 +403,87 @@ export async function estimate360DepthMap(panoUrl: string, falKey?: string): Pro
 }
 
 /**
+ * Runs 4× Photoreal AI Super-Resolution (Fal AuraSR v2 overlapping tiles / Real-ESRGAN fallback)
+ * to upgrade any 360° panorama to tack-sharp 4K (4096×2048) for ultrawide & 4K displays!
+ */
+export async function upscale360Panorama4K(opts: {
+  panoUrl: string;
+  falKey?: string;
+}): Promise<{ panoUrl: string; upscaled: boolean; note?: string }> {
+  const cleanFal = (opts.falKey ?? '').replace(/[\r\n\s]+/g, '').trim();
+  const isHttp = /^https?:\/\//i.test(opts.panoUrl);
+
+  const prepSource = async (): Promise<{ base64?: string; mimeType?: string; url?: string }> => {
+    if (isHttp) return { url: opts.panoUrl };
+    try {
+      const img = await loadImageEl(opts.panoUrl);
+      const maxW = 1536;
+      const scale = Math.min(1, maxW / Math.max(1, img.naturalWidth || maxW));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(256, Math.round((img.naturalWidth || maxW) * scale));
+      cv.height = Math.max(128, Math.round((img.naturalHeight || 768) * scale));
+      cv.getContext('2d')!.drawImage(img, 0, 0, cv.width, cv.height);
+      const jpeg = cv.toDataURL('image/jpeg', 0.9);
+      const m = /^data:([^;]+);base64,(.*)$/.exec(jpeg);
+      return m ? { mimeType: m[1], base64: m[2] } : {};
+    } catch {
+      const m = /^data:([^;]+);base64,(.*)$/.exec(opts.panoUrl);
+      return m ? { mimeType: m[1] || 'image/jpeg', base64: m[2] } : {};
+    }
+  };
+
+  if (!cleanFal) {
+    try {
+      const src = await prepSource();
+      const res = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'upscale-pano',
+          ...(src.url ? { referenceUrl: src.url } : { referenceBase64: src.base64, mimeType: src.mimeType }),
+        }),
+      });
+      if (res.ok && (res.headers.get('content-type') ?? '').includes('application/json')) {
+        const json = (await res.json()) as { imageUrl?: string; providerUsed?: string; reason?: string };
+        if (json.imageUrl) {
+          const healed4K = await healEquirectangularSeam(json.imageUrl, 4096, 2048);
+          return { panoUrl: healed4K, upscaled: true, note: `Upscaled to crisp 4K (4096×2048) via ${json.providerUsed}` };
+        }
+        if (json.reason) return { panoUrl: opts.panoUrl, upscaled: false, note: json.reason };
+      }
+    } catch (e) {
+      return { panoUrl: opts.panoUrl, upscaled: false, note: e instanceof Error ? e.message : '4K upscale error' };
+    }
+  } else if (cleanFal.length >= 20) {
+    try {
+      const src = await prepSource();
+      const imageUrl = src.url || `data:${src.mimeType || 'image/jpeg'};base64,${src.base64}`;
+      const res = await fetch('/api/fal-sync/fal-ai/aura-sr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Key ${cleanFal}` },
+        body: JSON.stringify({
+          image_url: imageUrl,
+          upscaling_factor: 4,
+          overlapping_tiles: true,
+          checkpoint: 'v2',
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { image?: { url?: string } };
+        if (data.image?.url) {
+          const healed4K = await healEquirectangularSeam(data.image.url, 4096, 2048);
+          return { panoUrl: healed4K, upscaled: true, note: 'Upscaled to crisp 4K (4096×2048) via AuraSR v2' };
+        }
+      }
+    } catch (e) {
+      return { panoUrl: opts.panoUrl, upscaled: false, note: e instanceof Error ? e.message : '4K upscale error' };
+    }
+  }
+
+  return { panoUrl: opts.panoUrl, upscaled: false, note: '4K upscaler unavailable.' };
+}
+
+/**
  * Uses the Vercel `/api/ai` proxy or direct Gemini/Fal keys to turn either:
  *  - a flat-photo equirectangular projection into a seamless full 360° photoreal panorama, OR
  *  - a 3D Villa CubeCamera 360° equirectangular room capture into an Architectural Digest 360° photograph!
@@ -416,6 +497,7 @@ export async function generateAi360Panorama(opts: {
   provider: ShowcaseAiProvider;
   geminiKey?: string;
   falKey?: string;
+  autoUpscale4K?: boolean;
 }): Promise<{ panoUrl: string; providerUsed: string; note?: string }> {
   const img = await loadImageEl(opts.sourceEquirectUrl);
   const cv = document.createElement('canvas');
@@ -478,13 +560,22 @@ export async function generateAi360Panorama(opts: {
           referenceBase64: base64,
           mimeType: 'image/jpeg',
           aspectRatio: '21:9',
+          imageSize: opts.provider === 'nano-banana-pro' ? '4K' : '2K',
         }),
       });
       if (apiRes.ok && (apiRes.headers.get('content-type') ?? '').includes('application/json')) {
         const json = (await apiRes.json()) as { imageUrl?: string; providerUsed?: string; reason?: string };
         if (json.imageUrl) {
-          const healed = await healEquirectangularSeam(json.imageUrl, 2048, 1024);
-          return { panoUrl: healed, providerUsed: json.providerUsed ?? 'ai' };
+          let finalUrl = await healEquirectangularSeam(json.imageUrl, 4096, 2048);
+          let upNote: string | undefined;
+          if (opts.autoUpscale4K) {
+            const up = await upscale360Panorama4K({ panoUrl: finalUrl, falKey: opts.falKey });
+            if (up.upscaled) {
+              finalUrl = up.panoUrl;
+              upNote = `Generated via ${(json.providerUsed ?? 'AI').toUpperCase()} + 4K AI Super-Res (4096×2048)!`;
+            }
+          }
+          return { panoUrl: finalUrl, providerUsed: json.providerUsed ?? 'ai', ...(upNote ? { note: upNote } : {}) };
         }
         if (json.reason) lastReason = json.reason;
       }
@@ -506,7 +597,11 @@ export async function generateAi360Panorama(opts: {
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanGemini },
           body: JSON.stringify({
             contents: [{ parts: [{ inlineData: { mimeType: 'image/jpeg', data: base64 } }, { text: prompt }] }],
-            generationConfig: { responseModalities: ['IMAGE', 'TEXT'], temperature: 0.6 },
+            generationConfig: {
+              responseModalities: ['IMAGE', 'TEXT'],
+              temperature: 0.6,
+              ...(model.includes('3-pro') ? { imageConfig: { imageSize: '4K' } } : {}),
+            },
           }),
         });
         if (res.ok) {
@@ -517,8 +612,12 @@ export async function generateAi360Panorama(opts: {
             const inline = part.inlineData ?? part.inline_data;
             if (inline?.data) {
               const mime = ('mimeType' in inline ? inline.mimeType : inline.mime_type) ?? 'image/png';
-              const healed = await healEquirectangularSeam(`data:${mime};base64,${inline.data}`, 2048, 1024);
-              return { panoUrl: healed, providerUsed: model.includes('3-pro') ? 'nano-banana-pro' : 'nano-banana' };
+              let finalUrl = await healEquirectangularSeam(`data:${mime};base64,${inline.data}`, 4096, 2048);
+              if (opts.autoUpscale4K) {
+                const up = await upscale360Panorama4K({ panoUrl: finalUrl, falKey: opts.falKey });
+                if (up.upscaled) finalUrl = up.panoUrl;
+              }
+              return { panoUrl: finalUrl, providerUsed: model.includes('3-pro') ? 'nano-banana-pro' : 'nano-banana' };
             }
           }
         } else {
@@ -548,8 +647,12 @@ export async function generateAi360Panorama(opts: {
         if (res.ok) {
           const data = (await res.json()) as { images?: { url: string }[] };
           if (data.images?.[0]?.url) {
-            const healed = await healEquirectangularSeam(data.images[0].url, 2048, 1024);
-            return { panoUrl: healed, providerUsed: 'fal' };
+            let finalUrl = await healEquirectangularSeam(data.images[0].url, 4096, 2048);
+            if (opts.autoUpscale4K) {
+              const up = await upscale360Panorama4K({ panoUrl: finalUrl, falKey: opts.falKey });
+              if (up.upscaled) finalUrl = up.panoUrl;
+            }
+            return { panoUrl: finalUrl, providerUsed: 'fal' };
           }
         } else {
           lastReason = `Fal (${falModel}) HTTP ${res.status}`;
@@ -744,7 +847,7 @@ export async function buildStandalonePanoramaHtml(opts: {
     }
   };
 
-  const embeddedPano = await embedAsJpeg(opts.panoUrl, 2048, 0.91);
+  const embeddedPano = await embedAsJpeg(opts.panoUrl, 4096, 0.9);
   const embeddedDepth = opts.depthMapUrl ? await embedAsJpeg(opts.depthMapUrl, 512, 0.8) : '';
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

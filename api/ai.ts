@@ -95,6 +95,7 @@ export async function POST(req: Request): Promise<Response> {
       durationSec?: number;
       aspectRatio?: string;
       resolution?: string;
+      imageSize?: '1K' | '2K' | '4K';
       statusUrl?: string;
       responseUrl?: string;
     };
@@ -117,6 +118,67 @@ export async function POST(req: Request): Promise<Response> {
       );
       if (hosted) return jsonResponse({ url: hosted });
       return jsonResponse({ fallback: true, reason: 'Could not upload panorama to cloud CDN.' });
+    }
+
+    if (body.action === 'upscale-pano') {
+      if (!falKey || !isValidFalKeyFormat(falKey)) {
+        return jsonResponse({ fallback: true, reason: 'FAL_KEY not configured for 4K AI super-resolution upscaling.' });
+      }
+      let srcUrl = body.referenceUrl && /^https?:\/\//i.test(body.referenceUrl) ? body.referenceUrl : '';
+      if (!srcUrl && body.referenceBase64) {
+        srcUrl =
+          (await uploadBase64ToFalCdn(body.referenceBase64, body.mimeType || 'image/jpeg', falKey, 'pano_src')) ||
+          `data:${body.mimeType || 'image/jpeg'};base64,${body.referenceBase64}`;
+      }
+      if (!srcUrl) {
+        return jsonResponse({ fallback: true, reason: 'Missing panorama image to upscale.' }, 400);
+      }
+
+      const upscalers: Array<{ model: string; payload: Record<string, unknown> }> = [
+        {
+          model: 'fal-ai/aura-sr',
+          payload: {
+            image_url: srcUrl,
+            upscaling_factor: 4,
+            overlapping_tiles: true,
+            checkpoint: 'v2',
+          },
+        },
+        {
+          model: 'fal-ai/esrgan',
+          payload: {
+            image_url: srcUrl,
+            scale: 4,
+            model: 'RealESRGAN_x4plus',
+            output_format: 'jpeg',
+          },
+        },
+      ];
+
+      let lastErr = '';
+      for (const up of upscalers) {
+        try {
+          const res = await fetch(`https://fal.run/${up.model}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Key ${falKey}` },
+            body: JSON.stringify(up.payload),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { image?: { url?: string }; images?: { url?: string }[] };
+            const outUrl = data.image?.url || data.images?.[0]?.url;
+            if (outUrl) {
+              return jsonResponse({ imageUrl: outUrl, providerUsed: up.model });
+            }
+          } else {
+            const errTxt = (await res.text().catch(() => '')).slice(0, 140);
+            lastErr = redactSecret(`${up.model} HTTP ${res.status}${errTxt ? `: ${errTxt}` : ''}`, falKey);
+            if (res.status === 401 || res.status === 402 || res.status === 403) break;
+          }
+        } catch (e) {
+          lastErr = redactSecret(`${up.model} error: ${e instanceof Error ? e.message : String(e)}`, falKey);
+        }
+      }
+      return jsonResponse({ fallback: true, reason: lastErr || '4K AI upscaler unavailable.' });
     }
 
     if (body.action === 'estimate-depth') {
@@ -454,7 +516,13 @@ export async function POST(req: Request): Promise<Response> {
                 headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
                 body: JSON.stringify({
                   contents: [{ parts }],
-                  generationConfig: { responseModalities: ['IMAGE', 'TEXT'], temperature: 0.58 },
+                  generationConfig: {
+                    responseModalities: ['IMAGE', 'TEXT'],
+                    temperature: 0.58,
+                    ...(model.includes('3-pro') && body.imageSize
+                      ? { imageConfig: { imageSize: body.imageSize } }
+                      : {}),
+                  },
                 }),
               },
             );

@@ -26,6 +26,7 @@ import {
   generateAi360Panorama,
   generateHeuristic360DepthMap,
   projectFlatPhotoToEquirect,
+  upscale360Panorama4K,
   VILLA_360_ROOM_PRESETS,
   type TourRoomNode,
 } from '../services/panorama360Service';
@@ -67,6 +68,8 @@ export const Tour360Section: React.FC<Props> = ({
   const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const [hostingShareLink, setHostingShareLink] = useState<boolean>(false);
   const [hostedPanoUrls, setHostedPanoUrls] = useState<Record<string, string>>({});
+  const [autoUpscale4K, setAutoUpscale4K] = useState<boolean>(true);
+  const [isUpscaling4K, setIsUpscaling4K] = useState<boolean>(false);
   const [aiEngine, setAiEngine] = useState<ShowcaseAiProvider>('nano-banana');
   const [aiLighting, setAiLighting] = useState<string>(PANO_LIGHTING_OPTIONS[0]);
   const [stylePrompt, setStylePrompt] = useState<string>('');
@@ -201,6 +204,7 @@ export const Tour360Section: React.FC<Props> = ({
         provider: aiEngine,
         geminiKey,
         falKey,
+        autoUpscale4K,
       });
 
       setStatusNote('Step 3/3: Estimating 360° Depth Map for 6-DoF spatial parallax…');
@@ -249,6 +253,7 @@ export const Tour360Section: React.FC<Props> = ({
         provider: aiEngine,
         geminiKey,
         falKey,
+        autoUpscale4K,
       });
       setStatusNote('Upgrading 360° Depth Map for 6-DoF parallax…');
       const depthUrl = await estimate360DepthMap(aiRes.panoUrl, falKey);
@@ -322,7 +327,7 @@ export const Tour360Section: React.FC<Props> = ({
         el.onerror = () => reject(new Error('Image load failed'));
         el.src = srcUrl;
       });
-      const maxW = 2048;
+      const maxW = 4096;
       const scale = Math.min(1, maxW / Math.max(1, img.naturalWidth || maxW));
       const w = Math.max(256, Math.round((img.naturalWidth || maxW) * scale));
       const h = Math.max(128, Math.round((img.naturalHeight || Math.round(maxW / 2)) * scale));
@@ -330,7 +335,7 @@ export const Tour360Section: React.FC<Props> = ({
       cv.width = w;
       cv.height = h;
       cv.getContext('2d')!.drawImage(img, 0, 0, w, h);
-      const jpegUri = cv.toDataURL('image/jpeg', 0.88);
+      const jpegUri = cv.toDataURL('image/jpeg', 0.85);
       const m = /^data:([^;]+);base64,(.*)$/.exec(jpegUri);
       return m ? { mimeType: m[1], base64: m[2] } : null;
     } catch {
@@ -450,6 +455,27 @@ export const Tour360Section: React.FC<Props> = ({
       setStatusNote('Opened interactive 360° HTML viewer in a new tab! Use Export HTML File to save & send offline.');
     } catch (e) {
       setStatusNote(e instanceof Error ? e.message : 'Failed to open HTML viewer preview.');
+    }
+  };
+
+  const handleUpscaleActive4K = async () => {
+    if (!activeNode) return;
+    const src = activeNode.aiPanoUrl || activeNode.basePanoUrl;
+    setIsUpscaling4K(true);
+    setStatusNote('Running 4× AI Super-Resolution (AuraSR v2) to sharpen 360° panorama to 4096×2048…');
+    try {
+      const res = await upscale360Panorama4K({ panoUrl: src, falKey });
+      if (res.upscaled) {
+        setNodes((prev) =>
+          prev.map((n) => (n.id === activeNode.id ? { ...n, aiPanoUrl: res.panoUrl } : n)),
+        );
+        setCompareBlend(1);
+        setStatusNote(`✓ ${res.note ?? 'Upscaled 360° panorama to crisp 4K (4096×2048)'} — ideal for ultrawide monitors!`);
+      } else {
+        setStatusNote(res.note ?? '4K AI upscale unavailable.');
+      }
+    } finally {
+      setIsUpscaling4K(false);
     }
   };
 
@@ -780,26 +806,49 @@ export const Tour360Section: React.FC<Props> = ({
               className="w-full rounded border border-[#DED7C8] bg-white px-2.5 py-1.5 text-xs text-[#1C1B18] placeholder:text-[#9E9789] focus:border-[#8C7758] focus:outline-none"
             />
 
+            <label className="flex cursor-pointer items-center justify-between rounded border border-[#DED7C8] bg-white px-2.5 py-1.5 text-[10.5px] font-medium text-[#1C1B18]">
+              <span>Auto 4K AI Super-Res (4096×2048 Ultrawide)</span>
+              <input
+                type="checkbox"
+                checked={autoUpscale4K}
+                onChange={(e) => setAutoUpscale4K(e.target.checked)}
+                className="accent-[#8C7758]"
+              />
+            </label>
+
             {/* Primary Action CTA */}
             {sourceTab === 'photo' ? (
               <button
                 type="button"
-                disabled={isGeneratingAi || !uploadedPhotoUrl}
+                disabled={isGeneratingAi || isUpscaling4K || !uploadedPhotoUrl}
                 onClick={() => void handleConvertFlatPhotoTo360()}
                 className="inline-flex w-full items-center justify-center gap-2 rounded bg-[#8C7758] px-4 py-2.5 text-xs font-semibold tracking-[0.14em] text-white shadow-sm transition hover:bg-[#705D43] disabled:opacity-50"
               >
                 {isGeneratingAi ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                <span>{isGeneratingAi ? 'GENERATING 360° PANORAMA…' : 'MAKE 360° PANORAMA & 3D TOUR'}</span>
+                <span>{isGeneratingAi ? 'GENERATING 4K 360° PANORAMA…' : 'MAKE 360° PANORAMA & 3D TOUR'}</span>
               </button>
             ) : (
               <button
                 type="button"
-                disabled={isGeneratingAi || !activeNode}
+                disabled={isGeneratingAi || isUpscaling4K || !activeNode}
                 onClick={() => void handlePhotorealizeActiveRoom()}
                 className="inline-flex w-full items-center justify-center gap-2 rounded bg-[#8C7758] px-4 py-2.5 text-xs font-semibold tracking-[0.14em] text-white shadow-sm transition hover:bg-[#705D43] disabled:opacity-50"
               >
                 {isGeneratingAi ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                <span>{isGeneratingAi ? 'PHOTOREALIZING 360° ROOM…' : 'AI PHOTOREALIZE THIS 360° ROOM'}</span>
+                <span>{isGeneratingAi ? 'PHOTOREALIZING 4K 360° ROOM…' : 'AI PHOTOREALIZE THIS 360° ROOM'}</span>
+              </button>
+            )}
+
+            {activeNode && (
+              <button
+                type="button"
+                disabled={isUpscaling4K || isGeneratingAi}
+                onClick={() => void handleUpscaleActive4K()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#8C7758] bg-[#FAF8F3] px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-[#705D43] transition hover:bg-[#8C7758] hover:text-white disabled:opacity-50"
+                title="Run 4× AuraSR v2 AI Super-Resolution to sharpen the current 360° panorama to 4096×2048"
+              >
+                {isUpscaling4K ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                <span>{isUpscaling4K ? 'UPSCALING TO 4K (4096×2048)…' : '4× AI UPSCALE CURRENT 360° TO 4K'}</span>
               </button>
             )}
           </div>
