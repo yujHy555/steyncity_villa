@@ -13,11 +13,13 @@ const loadInspectorChunk = () => import('./components/Inspector3DSection');
 const loadWalkthroughChunk = () => import('./components/WalkthroughSection');
 const loadRenderStudioChunk = () => import('./components/RenderStudioSection');
 const loadTour360Chunk = () => import('./components/Tour360Section');
+const loadStandalonePanoChunk = () => import('./components/StandalonePanoViewer');
 
 const Inspector3DSection = lazy(() => loadInspectorChunk().then((m) => ({ default: m.Inspector3DSection })));
 const WalkthroughSection = lazy(() => loadWalkthroughChunk().then((m) => ({ default: m.WalkthroughSection })));
 const RenderStudioSection = lazy(() => loadRenderStudioChunk().then((m) => ({ default: m.RenderStudioSection })));
 const Tour360Section = lazy(() => loadTour360Chunk().then((m) => ({ default: m.Tour360Section })));
+const StandalonePanoViewer = lazy(() => loadStandalonePanoChunk().then((m) => ({ default: m.StandalonePanoViewer })));
 
 const SECTIONS: { id: SectionId; num: string; label: string }[] = [
   { id: 'overview', num: '01', label: 'OVERVIEW' },
@@ -31,6 +33,10 @@ const SECTIONS: { id: SectionId; num: string; label: string }[] = [
 ];
 
 export function App() {
+  const isStandalonePanoMode = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('panoViewer') === '1';
+  }, []);
   const initialSectionIdx = useMemo(() => {
     if (typeof window === 'undefined') return 0;
     const sec = new URLSearchParams(window.location.search).get('section');
@@ -214,6 +220,23 @@ export function App() {
     localStorage.setItem('archplan_web_gemini_key', g);
     localStorage.setItem('archplan_web_fal_key', f);
   };
+
+  if (isStandalonePanoMode) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-screen w-screen items-center justify-center bg-[#0a0e16] text-xs font-semibold tracking-[0.18em] text-[#E5DEC9]">
+            LOADING INTERACTIVE 360° PANORAMA…
+          </div>
+        }
+      >
+        <StandalonePanoViewer
+          zoneMaterials={zoneMaterials}
+          defaultPropertyTitle={manifest.property.title}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F6F3EC] text-[#1C1B18]">

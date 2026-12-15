@@ -65,6 +65,8 @@ export const Tour360Section: React.FC<Props> = ({
   const [activeNodeId, setActiveNodeId] = useState<string>(initialRoomParam);
   const [villaLighting, setVillaLighting] = useState<'daylight' | 'overcast' | 'dusk'>(initialLighting);
   const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
+  const [hostingShareLink, setHostingShareLink] = useState<boolean>(false);
+  const [hostedPanoUrls, setHostedPanoUrls] = useState<Record<string, string>>({});
   const [aiEngine, setAiEngine] = useState<ShowcaseAiProvider>('nano-banana');
   const [aiLighting, setAiLighting] = useState<string>(PANO_LIGHTING_OPTIONS[0]);
   const [stylePrompt, setStylePrompt] = useState<string>('');
@@ -306,22 +308,34 @@ export const Tour360Section: React.FC<Props> = ({
     });
   }, []);
 
-  const buildShareableTourUrl = (): string => {
+  const activePanoSourceUrl = activeNode
+    ? activeNode.aiPanoUrl && compareBlend >= 0.5
+      ? activeNode.aiPanoUrl
+      : activeNode.basePanoUrl
+    : '';
+  const activeHostedKey = activeNode ? `${activeNode.id}:${activePanoSourceUrl.slice(0, 64)}` : '';
+  const activeHostedUrl = hostedPanoUrls[activeHostedKey];
+
+  const buildShareableTourUrl = (overrideHostedUrl?: string): string => {
     const base =
       typeof window !== 'undefined' && /^https?:/i.test(window.location.origin)
         ? window.location.origin
         : 'https://steyncityvilla.vercel.app';
     const url = new URL(base);
-    url.searchParams.set('section', 'tour-360');
+    url.searchParams.set('panoViewer', '1');
     if (activeNode) {
-      const activePanoUrl =
-        activeNode.aiPanoUrl && compareBlend >= 0.5 ? activeNode.aiPanoUrl : activeNode.basePanoUrl;
-      if (/^https?:\/\//i.test(activePanoUrl)) {
-        url.searchParams.set('pano', activePanoUrl);
-        url.searchParams.set('title', activeNode.name);
+      const publicPano =
+        overrideHostedUrl ||
+        activeHostedUrl ||
+        (/^https?:\/\//i.test(activePanoSourceUrl) ? activePanoSourceUrl : '');
+      if (publicPano) {
+        url.searchParams.set('pano', publicPano);
+        url.searchParams.set('title', `${manifest.property.title} — ${activeNode.name}`);
+        url.searchParams.set('subtitle', `${activeNode.subtitle} • Interactive 360° AI Panorama`);
       } else {
         url.searchParams.set('room', activeNode.id);
         url.searchParams.set('lighting', villaLighting);
+        url.searchParams.set('title', `${manifest.property.title} — ${activeNode.name}`);
       }
     }
     return url.toString();
@@ -329,14 +343,55 @@ export const Tour360Section: React.FC<Props> = ({
 
   const shareableUrl = buildShareableTourUrl();
 
-  const handleCopyShareLink = async () => {
+  const ensureHostedAiPanoUrl = async (): Promise<string | undefined> => {
+    if (!activeNode || !activePanoSourceUrl) return undefined;
+    if (/^https?:\/\//i.test(activePanoSourceUrl)) return activePanoSourceUrl;
+    if (activeHostedUrl) return activeHostedUrl;
+    // Only upload when user has an AI-generated panorama or custom photo (base 3D rooms render directly via ?room=...)
+    if (!activeNode.aiPanoUrl && !activeNode.isCustomPhoto) return undefined;
+    setHostingShareLink(true);
+    setStatusNote('Creating permanent shareable 360° viewer link for your AI panorama…');
     try {
-      await navigator.clipboard.writeText(shareableUrl);
-      setCopiedShareLink(true);
-      setStatusNote(`Copied clickable 360° share link to clipboard: ${shareableUrl}`);
-      window.setTimeout(() => setCopiedShareLink(false), 2400);
+      const m = /^data:([^;]+);base64,(.*)$/.exec(activePanoSourceUrl);
+      if (!m) return undefined;
+      const res = await fetch('/api/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'host-pano',
+          mimeType: m[1] || 'image/jpeg',
+          referenceBase64: m[2],
+        }),
+      });
+      if (res.ok && (res.headers.get('content-type') ?? '').includes('application/json')) {
+        const json = (await res.json()) as { url?: string };
+        if (json.url) {
+          setHostedPanoUrls((prev) => ({ ...prev, [activeHostedKey]: json.url! }));
+          return json.url;
+        }
+      }
     } catch {
-      setStatusNote(`Share link ready: ${shareableUrl}`);
+      // fall through cleanly
+    } finally {
+      setHostingShareLink(false);
+    }
+    return undefined;
+  };
+
+  const handleCopyShareLink = async () => {
+    const hosted = await ensureHostedAiPanoUrl();
+    const finalUrl = buildShareableTourUrl(hosted);
+    try {
+      await navigator.clipboard.writeText(finalUrl);
+      setCopiedShareLink(true);
+      setStatusNote(
+        hosted
+          ? `Copied standalone 360° AI Panorama link! Anyone clicking it opens the full-screen HTML 360° viewer directly.`
+          : `Copied standalone 360° Viewer link to clipboard! Opens directly in full-screen 360° viewer mode.`,
+      );
+      window.setTimeout(() => setCopiedShareLink(false), 2600);
+    } catch {
+      setStatusNote(`Share link ready: ${finalUrl}`);
     }
   };
 
@@ -780,11 +835,18 @@ export const Tour360Section: React.FC<Props> = ({
                   <button
                     type="button"
                     data-testid="web-copy-360-link-btn"
+                    disabled={hostingShareLink}
                     onClick={() => void handleCopyShareLink()}
-                    className="inline-flex items-center justify-center gap-1 rounded border border-[#DED7C8] bg-[#FAF8F3] py-1 text-[9.5px] font-semibold text-[#1C1B18] hover:border-[#8C7758]"
+                    className="inline-flex items-center justify-center gap-1 rounded border border-[#DED7C8] bg-[#FAF8F3] py-1 text-[9.5px] font-semibold text-[#1C1B18] hover:border-[#8C7758] disabled:opacity-50"
                   >
-                    {copiedShareLink ? <Check className="h-3 w-3 text-emerald-700" /> : <Copy className="h-3 w-3" />}
-                    <span>{copiedShareLink ? 'LINK COPIED!' : 'COPY LINK'}</span>
+                    {hostingShareLink ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : copiedShareLink ? (
+                      <Check className="h-3 w-3 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{hostingShareLink ? 'HOSTING…' : copiedShareLink ? 'LINK COPIED!' : 'COPY LINK'}</span>
                   </button>
                   <button
                     type="button"

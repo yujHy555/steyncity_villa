@@ -65,6 +65,48 @@ export async function POST(req: Request): Promise<Response> {
     const provider = body.provider ?? 'auto';
     const reasons: string[] = [];
 
+    if (body.action === 'host-pano') {
+      if (!falKey || !isValidFalKeyFormat(falKey)) {
+        return jsonResponse({ fallback: true, reason: 'FAL_KEY not configured for cloud panorama hosting.' });
+      }
+      if (!body.referenceBase64) {
+        return jsonResponse({ fallback: true, reason: 'Missing panorama image data.' }, 400);
+      }
+      try {
+        const contentType = body.mimeType || 'image/jpeg';
+        const initRes = await fetch('https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Key ${falKey}`,
+          },
+          body: JSON.stringify({
+            file_name: `archplan_360_${Date.now()}.jpg`,
+            content_type: contentType,
+          }),
+        });
+        if (initRes.ok) {
+          const { upload_url, file_url } = (await initRes.json()) as { upload_url?: string; file_url?: string };
+          if (upload_url && file_url) {
+            const binaryStr = atob(body.referenceBase64);
+            const bytes = new Uint8Array(binaryStr.length);
+            for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+            const putRes = await fetch(upload_url, {
+              method: 'PUT',
+              headers: { 'Content-Type': contentType },
+              body: bytes,
+            });
+            if (putRes.ok) {
+              return jsonResponse({ url: file_url });
+            }
+          }
+        }
+      } catch {
+        // graceful fallback
+      }
+      return jsonResponse({ fallback: true, reason: 'Could not upload panorama to cloud CDN.' });
+    }
+
     if (body.action === 'estimate-depth') {
       if (!falKey || !isValidFalKeyFormat(falKey)) {
         return jsonResponse({ fallback: true, reason: 'FAL_KEY not configured for cloud Depth Anything V2.' });
